@@ -1,7 +1,7 @@
 -- Open source | English-Only Auto Bounty with Tween & F Gravity TP (Register-Safe)
 repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
 
-local ENGLISH_SCRIPT_URL = "https://raw.githubusercontent.com/YOUR_USER/YOUR_REPO/main/auto_bounty_en.lua"
+local ENGLISH_SCRIPT_URL = "https://raw.githubusercontent.com/mbsrzx/dick/refs/heads/main/autobounty"
 local LOCAL_SCRIPT_CACHE = "AutoBountyMain/english_autobounty.lua"
 
 local function IsPlaceholderUrl(url)
