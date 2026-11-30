@@ -1,7 +1,6 @@
--- Open source | English-Only Auto Bounty with Tween, F Gravity TP & Kill Aura
+-- Open source | English-Only Auto Bounty with Tween & F Gravity TP (Register-Safe)
 repeat task.wait() until game:IsLoaded() and game:GetService("Players").LocalPlayer
 
--- Replace this with your GitHub Raw URL for this English-only script
 local ENGLISH_SCRIPT_URL = "https://raw.githubusercontent.com/YOUR_USER/YOUR_REPO/main/auto_bounty_en.lua"
 local LOCAL_SCRIPT_CACHE = "AutoBountyMain/english_autobounty.lua"
 
@@ -57,8 +56,6 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local VirtualUser = game:GetService("VirtualUser")
 local HttpService = game:GetService("HttpService")
 
 local CommF = ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("CommF_")
@@ -74,122 +71,12 @@ if getgenv then
 end
 
 local LastCaughtError = nil
-
 local function SafeCall(fn, ...)
 	local ok, err = pcall(fn, ...)
 	if not ok then
 		LastCaughtError = tostring(err)
 	end
 	return ok, err
-end
-
-local SaveConfig
-local ConfigLoading = true
-
-local InjectedConfig = (function()
-	local env = getgenv and getgenv()
-	local cfg = env and env.Config
-	if type(cfg) ~= "table" then return nil end
-	return cfg
-end)()
-
-local WindUI = loadstring(game:HttpGet("https://rjr-loader.top/script/www"))()
-if type(WindUI) ~= "table" or type(WindUI.CreateWindow) ~= "function" then
-	if getgenv then
-		getgenv().AutoBountyMainLoaded = nil
-		getgenv().AutoBountyMainReady = nil
-	end
-	_G.RJR_HUB_autobounty_Loaded = nil
-	warn("[Auto Bounty] Backend WindUI returned no CreateWindow API")
-	return
-end
-
-local Window = WindUI:CreateWindow({
-	Title = "Auto Bounty",
-	Author = ".gg/rjrhub",
-	Folder = "AutoBountyMain",
-	Size = UDim2.fromOffset(640, 520),
-	Theme = "Dark",
-	Font = "ComicNeueAngular",
-	HideSearchBar = true,
-	OpenButton = {
-		Title = "RJR Hub",
-		CornerRadius = UDim.new(1, 0),
-		StrokeThickness = 3,
-		Enabled = true,
-		OnlyMobile = false,
-		Draggable = true,
-		OnlyIcon = false,
-		Color = ColorSequence.new(
-			Color3.fromHex("#FF4444"),
-			Color3.fromHex("#FF8800")
-		)
-	}
-})
-
-local UI = {}
-
-local Tabs = {
-	Discord = Window:Tab({ Title = "Discord" }),
-	Bounty = Window:Tab({ Title = "Auto Bounty" }),
-	Skills = Window:Tab({ Title = "Skill Config" }),
-	Attacks = Window:Tab({ Title = "Combat Settings" }),
-	ESP = Window:Tab({ Title = "ESP" }),
-	Server = Window:Tab({ Title = "Server" }),
-	Settings = Window:Tab({ Title = "Settings" })
-}
-
-local AutoSaveStatus = { Tabs = 0, Wrapped = 0, Buttons = 0, Failed = {} }
-local WIDGET_METHODS = { "Toggle", "Slider", "Dropdown", "Button" }
-
-local function WrapTabForAutoSave(tab)
-	local wrapped = 0
-	for _, name in ipairs(WIDGET_METHODS) do
-		local original = tab[name]
-		if type(original) == "function" then
-			tab[name] = function(self, config, ...)
-				if type(config) == "table" and type(config.Callback) == "function"
-					and config.AutoSave ~= false then
-					local userCallback = config.Callback
-					config.Callback = function(...)
-						local results = table.pack(pcall(userCallback, ...))
-						local ok, err = results[1], results[2]
-						if not ok then
-							LastCaughtError = "Widget callback error: " .. tostring(err)
-						end
-						if not ConfigLoading and SaveConfig then
-							SaveConfig(true)
-						end
-						if not ok then error(err, 0) end
-						return table.unpack(results, 2, results.n)
-					end
-					if name == "Button" then
-						AutoSaveStatus.Buttons += 1
-					else
-						AutoSaveStatus.Wrapped += 1
-					end
-				end
-				return original(self, config, ...)
-			end
-			wrapped += 1
-		end
-	end
-	return wrapped
-end
-
-for _, tab in pairs(Tabs) do
-	local ok, err = pcall(WrapTabForAutoSave, tab)
-	if ok then
-		AutoSaveStatus.Tabs += 1
-	else
-		table.insert(AutoSaveStatus.Failed, tostring(err))
-	end
-end
-
-ConfigLoading = true
-
-local function AddSeparator(tab, title)
-	return tab:Section({ Title = title or "------" })
 end
 
 local Settings = {
@@ -242,35 +129,48 @@ local Settings = {
 	ConfigVersion = 2
 }
 
-local INTERNAL_CONFIG_KEYS = {
-	BountyBase = true,
-	AutoBountyBountyBase = true,
-	AutoBountyEarned = true,
-	AutoBountyRunTime = true
+local ConfigState = {
+	Loading = true,
+	SaveFn = nil,
+	TeamReady = false,
+	Injected = (function()
+		local env = getgenv and getgenv()
+		return (env and type(env.Config) == "table") and env.Config or nil
+	end)(),
+	InternalKeys = {
+		BountyBase = true,
+		AutoBountyBountyBase = true,
+		AutoBountyEarned = true,
+		AutoBountyRunTime = true
+	},
+	ObsoleteKeys = {
+		LockCounts = true,
+		Blacklist = true,
+		FastAttackMode = true,
+		FastAttackMobs = true,
+		FastAttackPlayers = true
+	},
+	LastSaveError = nil,
+	LastSaveOk = false,
+	LastSnapshot = nil,
 }
 
-local OBSOLETE_CONFIG_KEYS = {
-	LockCounts = true,
-	Blacklist = true,
-	FastAttackMode = true,
-	FastAttackMobs = true,
-	FastAttackPlayers = true
-}
-
-local function IsSkippedConfigKey(key)
-	return INTERNAL_CONFIG_KEYS[key] or OBSOLETE_CONFIG_KEYS[key]
+function ConfigState:IsSkipped(key)
+	return self.InternalKeys[key] or self.ObsoleteKeys[key]
 end
 
-local function ApplyConfigTable(data)
+function ConfigState:Apply(data)
 	if type(data) ~= "table" then return false end
 	for key, value in pairs(data) do
-		if key ~= "Hold" and key ~= "V4Only" and not IsSkippedConfigKey(key) then
+		if key ~= "Hold" and key ~= "V4Only" and not self:IsSkipped(key) then
 			Settings[key] = value
 		end
 	end
 	if type(data.V4Only) == "table" then
 		for tip in pairs(Settings.V4Only) do
-			if type(data.V4Only[tip]) == "boolean" then Settings.V4Only[tip] = data.V4Only[tip] end
+			if type(data.V4Only[tip]) == "boolean" then
+				Settings.V4Only[tip] = data.V4Only[tip]
+			end
 		end
 	end
 	if type(data.Hold) == "table" then
@@ -287,12 +187,22 @@ local function ApplyConfigTable(data)
 	return true
 end
 
-ApplyConfigTable(InjectedConfig)
+ConfigState:Apply(ConfigState.Injected)
 
-local TeamConfigReady = false
+local function GetHRP(plr)
+	plr = plr or LocalPlayer
+	local char = plr and plr.Character
+	return char and char:FindFirstChild("HumanoidRootPart")
+end
+
+local function GetHumanoid(plr)
+	plr = plr or LocalPlayer
+	local char = plr and plr.Character
+	return char and char:FindFirstChildOfClass("Humanoid")
+end
 
 local function ApplyTeam(team)
-	if not TeamConfigReady or not team or team == "" then return end
+	if not ConfigState.TeamReady or not team or team == "" then return end
 	local cur = LocalPlayer.Team
 	if cur and cur.Name == team then return end
 	pcall(function() CommF:InvokeServer("SetTeam", team) end)
@@ -302,10 +212,10 @@ end
 do
 	task.spawn(function()
 		local configWait = tick() + 30
-		while not TeamConfigReady and tick() < configWait do
+		while not ConfigState.TeamReady and tick() < configWait do
 			task.wait(0.05)
 		end
-		TeamConfigReady = true
+		ConfigState.TeamReady = true
 
 		local deadline = tick() + 20
 		local nextTry = 0
@@ -321,112 +231,103 @@ do
 	end)
 end
 
-local CurrentTarget = nil
-local CurrentTargetRoot = nil
-local ChaseActive = false
-local ChaseConnection = nil
-local ActiveTween = nil
-local TweenTargetPos = nil
-local ChaseSample = nil
-local Random = Random.new()
-
-local TargetLockStart = 0
-local TargetInvalidSince = nil
-local TempSkipUntil = {}
-local OffsetAngle = Random:NextNumber(0, math.pi * 2)
-local NextOffsetRefresh = 0
-local FleeActive = false
-local SoruLastTime = 0
-
-local NextTargetSwitch = 0
-local TargetLostTime = 0
-local LastScanTime = 0
-
--- ============================================================================
---  F GRAVITY TP REMOTE HELPER
--- ============================================================================
-local GravityTPState = {
-	LastFiredAt = 0,
-	Cooldown = 0.45,
-	UseSentinel67 = false,
-	CachedRF = nil,
-	CachedHum = nil
+local Bounty = {
+	Target = nil,
+	TargetRoot = nil,
+	ChaseActive = false,
+	ChaseConn = nil,
+	ActiveTween = nil,
+	TweenTargetPos = nil,
+	ChaseSample = nil,
+	Rng = Random.new(),
+	LockStart = 0,
+	InvalidSince = nil,
+	TempSkip = {},
+	OffsetAngle = 0,
+	NextOffsetAt = 0,
+	FleeActive = false,
+	SoruLastAt = 0,
+	NextSwitchAt = 0,
+	TargetLostAt = 0,
+	LastScanAt = 0,
+	WeaponLockUntil = 0,
+	LastSkillCastAt = 0,
+	SkillCastToken = 0,
+	SkillLoopThread = nil,
+	LastGravityRemoteAt = 0,
 }
+Bounty.OffsetAngle = Bounty.Rng:NextNumber(0, math.pi * 2)
 
-local function GetGravityRemoteFunction(hum)
-	if not hum then return nil end
-	if GravityTPState.CachedHum == hum and GravityTPState.CachedRF and GravityTPState.CachedRF.Parent == hum then
-		return GravityTPState.CachedRF
+local function StopTween()
+	if Bounty.ActiveTween then
+		pcall(function() Bounty.ActiveTween:Cancel() end)
+		Bounty.ActiveTween = nil
 	end
-
-	local exact = hum:FindFirstChild("")
-	if exact and exact:IsA("RemoteFunction") then
-		GravityTPState.CachedHum = hum
-		GravityTPState.CachedRF = exact
-		return exact
-	end
-
-	for _, child in ipairs(hum:GetChildren()) do
-		if child:IsA("RemoteFunction") then
-			GravityTPState.CachedHum = hum
-			GravityTPState.CachedRF = child
-			return child
-		end
-	end
-
-	return nil
+	Bounty.TweenTargetPos = nil
 end
 
-local function InvokeGravityFRemote(hum, targetCF)
-	if not hum then return false end
-	local rf = GetGravityRemoteFunction(hum)
-	if not rf then return false end
+local function FireGravityTP(targetRoot)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not char or not hum or hum.Health <= 0 or not hrp or not targetRoot or not targetRoot.Parent then
+		return false
+	end
 
-	local aimCF = GravityTPState.UseSentinel67
-		and CFrame.new(67, 67, 67)
-		or (targetCF or CFrame.new(67, 67, 67))
+	StopTween()
+
+	local now = os.clock()
+	if (now - Bounty.LastGravityRemoteAt) < 0.25 then
+		return true
+	end
+	Bounty.LastGravityRemoteAt = now
 
 	local args = {
 		"F",
 		true,
-		aimCF,
+		CFrame.new(67, 67, 67),
 		vector.create(0, 0, 0),
-		true
+		true,
 	}
 
 	local ok = pcall(function()
-		rf:InvokeServer(unpack(args))
+		local rf = hum:FindFirstChild("") or hum:WaitForChild("", 1)
+		if rf then
+			rf:InvokeServer(unpack(args))
+		end
 	end)
 	return ok
 end
 
-local function PerformGravityTP(targetRoot)
-	local char = LocalPlayer.Character
-	local myHRP = char and char:FindFirstChild("HumanoidRootPart")
-	local myHum = char and char:FindFirstChildOfClass("Humanoid")
-	if not myHRP or not myHum or myHum.Health <= 0 or not targetRoot or not targetRoot.Parent then
-		return false
+local function LockWeapon(duration)
+	Bounty.WeaponLockUntil = math.max(Bounty.WeaponLockUntil, tick() + duration)
+end
+
+local function IsWeaponLocked()
+	return tick() < Bounty.WeaponLockUntil
+end
+
+local function EquipTool(tool)
+	local hum = GetHumanoid(LocalPlayer)
+	if not hum or hum.Sit or not tool then return false end
+	if tool.Parent ~= LocalPlayer.Character then
+		pcall(function() hum:EquipTool(tool) end)
+		task.wait(0.05)
 	end
+	return (LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")) == tool
+end
 
-	local now = os.clock()
-	if (now - GravityTPState.LastFiredAt) < GravityTPState.Cooldown then
-		return true
+local function FindWeaponTool(weaponTip)
+	local function scan(container)
+		if not container then return nil end
+		for _, item in ipairs(container:GetChildren()) do
+			if item:IsA("Tool") and item.ToolTip == weaponTip then
+				return item
+			end
+		end
+		return nil
 	end
-	GravityTPState.LastFiredAt = now
-
-	local goalCF = CFrame.lookAt(
-		targetRoot.Position - (targetRoot.CFrame.LookVector * 3.5) + Vector3.new(0, 1.5, 0),
-		targetRoot.Position
-	)
-
-	pcall(function()
-		myHRP.AssemblyLinearVelocity = Vector3.zero
-		myHRP.AssemblyAngularVelocity = Vector3.zero
-		myHRP.CFrame = goalCF
-	end)
-
-	InvokeGravityFRemote(myHum, targetRoot.CFrame)
-	return true
+	return scan(LocalPlayer.Character) or scan(LocalPlayer:FindFirstChild("Backpack"))
 end
 
 local Stay = {
@@ -576,9 +477,6 @@ do
 	end
 end
 
-local WeaponLockUntil = 0
-local SkillLoopThread = nil
-
 local Aim = {
 	Pos = nil,
 	Part = nil,
@@ -591,26 +489,17 @@ local Aim = {
 	MouseGame = nil
 }
 
-pcall(function()
-	for _, conn in pairs(getconnections(LocalPlayer.Idled)) do
-		conn:Disable()
-	end
-end)
-LocalPlayer.Idled:Connect(function()
-	VirtualUser:CaptureController()
-	VirtualUser:ClickButton2(Vector2.new())
-end)
-
-local function GetHRP(plr)
-	plr = plr or LocalPlayer
-	local char = plr and plr.Character
-	return char and char:FindFirstChild("HumanoidRootPart")
-end
-
-local function GetHumanoid(plr)
-	plr = plr or LocalPlayer
-	local char = plr and plr.Character
-	return char and char:FindFirstChildOfClass("Humanoid")
+do
+	local vu = game:GetService("VirtualUser")
+	pcall(function()
+		for _, conn in pairs(getconnections(LocalPlayer.Idled)) do
+			conn:Disable()
+		end
+	end)
+	LocalPlayer.Idled:Connect(function()
+		vu:CaptureController()
+		vu:ClickButton2(Vector2.new())
+	end)
 end
 
 function Stay:UpdateEngagement(plr)
@@ -645,193 +534,136 @@ function Stay:UpdateEngagement(plr)
 	fight.Health, fight.OwnHealth = hum.Health, ownHum.Health
 end
 
-local function EquipTool(tool)
-	local hum = GetHumanoid(LocalPlayer)
-	if not hum or hum.Sit or not tool then return false end
-	if tool.Parent ~= LocalPlayer.Character then
-		pcall(function() hum:EquipTool(tool) end)
-		task.wait(0.05)
-	end
-	local equipped = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
-	return equipped == tool
-end
+local TargetHelpers = {}
+do
+	local SAFE_ZONES = {
+		World1 = {
+			{ pos = Vector3.new(-3000, 250, 2057), radius = 700 },
+			{ pos = Vector3.new(1101, 16, 1446), radius = 400 }
+		},
+		World2 = {
+			{ pos = Vector3.new(-12, 29, 2840), radius = 200 },
+			{ pos = Vector3.new(-376, 149, 307), radius = 150 },
+			{ pos = Vector3.new(-6437, 306, -4730), radius = 150 }
+		},
+		World3 = {
+			{ pos = Vector3.new(-338, 21, 5539), radius = 200 },
+			{ pos = Vector3.new(-12550, 337, -7506), radius = 400 },
+			{ pos = Vector3.new(-5046, 315, -2993), radius = 300 },
+			{ pos = Vector3.new(-16228, 9, 443), radius = 300 },
+			{ pos = Vector3.new(28695, 14959, -81), radius = 10000 },
+			{ pos = Vector3.new(9637, -1989, 9618), radius = 10000 }
+		}
+	}
 
-local function FindWeaponTool(weaponTip)
-	local function scan(container)
-		if not container then return nil end
-		for _, item in ipairs(container:GetChildren()) do
-			if item:IsA("Tool") and item.ToolTip == weaponTip then
-				return item
-			end
+	local function getZones()
+		if game.PlaceId == 2753915549 or game.PlaceId == 85211729168715 then
+			return SAFE_ZONES.World1
+		elseif game.PlaceId == 4442272183 or game.PlaceId == 79091703265657 then
+			return SAFE_ZONES.World2
+		elseif game.PlaceId == 7449423635 or game.PlaceId == 100117331123089 then
+			return SAFE_ZONES.World3
 		end
 		return nil
 	end
-	return scan(LocalPlayer.Character) or scan(LocalPlayer:FindFirstChild("Backpack"))
-end
 
-local function LockWeapon(owner, duration)
-	local now = tick()
-	WeaponLockUntil = math.max(WeaponLockUntil, now + duration)
-end
-
-local function IsWeaponLocked()
-	return tick() < WeaponLockUntil
-end
-
-local SafeZonePositions = {
-	World1 = {
-		{ pos = Vector3.new(-3000, 250, 2057), radius = 700 },
-		{ pos = Vector3.new(1101, 16, 1446), radius = 400 }
-	},
-	World2 = {
-		{ pos = Vector3.new(-12, 29, 2840), radius = 200 },
-		{ pos = Vector3.new(-376, 149, 307), radius = 150 },
-		{ pos = Vector3.new(-6437, 306, -4730), radius = 150 }
-	},
-	World3 = {
-		{ pos = Vector3.new(-338, 21, 5539), radius = 200 },
-		{ pos = Vector3.new(-12550, 337, -7506), radius = 400 },
-		{ pos = Vector3.new(-5046, 315, -2993), radius = 300 },
-		{ pos = Vector3.new(-16228, 9, 443), radius = 300 },
-		{ pos = Vector3.new(28695, 14959, -81), radius = 10000 },
-		{ pos = Vector3.new(9637, -1989, 9618), radius = 10000 }
-	}
-}
-
-local function GetSafeZones()
-	if game.PlaceId == 2753915549 or game.PlaceId == 85211729168715 then
-		return SafeZonePositions.World1
-	elseif game.PlaceId == 4442272183 or game.PlaceId == 79091703265657 then
-		return SafeZonePositions.World2
-	elseif game.PlaceId == 7449423635 or game.PlaceId == 100117331123089 then
-		return SafeZonePositions.World3
-	end
-	return nil
-end
-
-local function IsInSafeZone(plr)
-	if not plr or not plr.Character then return false end
-	local char = plr.Character
-	if char:FindFirstChild("TempSafeZone") then return true end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return false end
-	local origin = Workspace:FindFirstChild("_WorldOrigin")
-	local liveZones = origin and origin:FindFirstChild("SafeZones")
-	if liveZones then
-		local pos = hrp.Position
-		for _, zone in ipairs(liveZones:GetChildren()) do
-			if zone:IsA("BasePart") then
-				local mesh = zone:FindFirstChildOfClass("SpecialMesh")
-				local radius = mesh and (mesh.Scale.X * 0.5) or (zone.Size.X * 0.5)
-				if (zone.Position - pos).Magnitude <= radius then
-					return true
+	function TargetHelpers.IsInSafeZone(plr)
+		if not plr or not plr.Character then return false end
+		local char = plr.Character
+		if char:FindFirstChild("TempSafeZone") then return true end
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		if not hrp then return false end
+		local origin = Workspace:FindFirstChild("_WorldOrigin")
+		local liveZones = origin and origin:FindFirstChild("SafeZones")
+		if liveZones then
+			for _, zone in ipairs(liveZones:GetChildren()) do
+				if zone:IsA("BasePart") then
+					local mesh = zone:FindFirstChildOfClass("SpecialMesh")
+					local radius = mesh and (mesh.Scale.X * 0.5) or (zone.Size.X * 0.5)
+					if (zone.Position - hrp.Position).Magnitude <= radius then
+						return true
+					end
 				end
 			end
 		end
-	end
-	local zones = GetSafeZones()
-	if not zones then return false end
-	local pos = hrp.Position
-	for _, zone in ipairs(zones) do
-		if (pos - zone.pos).Magnitude <= zone.radius then
-			return true
+		local zones = getZones()
+		if not zones then return false end
+		for _, zone in ipairs(zones) do
+			if (hrp.Position - zone.pos).Magnitude <= zone.radius then
+				return true
+			end
 		end
+		return false
 	end
-	return false
-end
 
-local function IsPVPDisabled(plr)
-	if not plr then return true end
-	if plr:GetAttribute("PvpDisabled") == true then return true end
-	return false
-end
-
-local function IsInFriendlyPvp(plr)
-	if not plr then return false end
-	local session = plr:FindFirstChild("PvpSessionComponent", true)
-		or (plr.Character and plr.Character:FindFirstChild("PvpSessionComponent", true))
-	if not session then return false end
-	local pointer = session:FindFirstChild("pvpArenaPointer")
-	return pointer ~= nil and pointer.Value ~= nil
-end
-
-local function IsPVPEnabled(plr)
-	if not plr then return false end
-	return plr:GetAttribute("PvpDisabled") ~= true
-end
-
-local function GetLevel(plr)
-	if not plr then return nil end
-	local obj = (plr:FindFirstChild("Data") and plr.Data:FindFirstChild("Level"))
-		or (plr:FindFirstChild("leaderstats") and plr.leaderstats:FindFirstChild("Level"))
-	return obj and tonumber(obj.Value) or nil
-end
-
-local function EvaluateTarget(plr)
-	if not plr or plr == LocalPlayer then return false, "self" end
-	local char = plr.Character
-	if not char then return false, "no_character" end
-	local hrp = char:FindFirstChild("HumanoidRootPart")
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hrp or not hum then return false, "missing_parts" end
-	if hum.Health <= 0 then return false, "dead" end
-	if hrp.Position.Y < -100 then return false, "too_low" end
-	if IsInFriendlyPvp(plr) then return false, "friendly_pvp" end
-	if IsInSafeZone(plr) and not (plr == CurrentTarget and Stay.Combat.Engaged
-		and Stay.Combat.Player == plr and Stay.Combat.Character == char
-		and Stay.Combat.OwnCharacter == LocalPlayer.Character) then return false, "safe_zone" end
-	if IsPVPDisabled(plr) then return false, "pvp_disabled" end
-	local myTeam = LocalPlayer.Team
-	local tgTeam = plr.Team
-	if myTeam and tgTeam and myTeam.Name == "Marines" and tgTeam.Name == "Marines" then
-		return false, "same_team"
+	function TargetHelpers.IsInFriendlyPvp(plr)
+		if not plr then return false end
+		local session = plr:FindFirstChild("PvpSessionComponent", true)
+			or (plr.Character and plr.Character:FindFirstChild("PvpSessionComponent", true))
+		if not session then return false end
+		local pointer = session:FindFirstChild("pvpArenaPointer")
+		return pointer ~= nil and pointer.Value ~= nil
 	end
-	local myLv = GetLevel(LocalPlayer)
-	local tgLv = GetLevel(plr)
-	if myLv and tgLv and math.abs(myLv - tgLv) > 700 then return false, "level_gap" end
-	local myHRP = GetHRP(LocalPlayer)
-	if not myHRP then return false, "no_local_hrp" end
-	if (hrp.Position - myHRP.Position).Magnitude > 30000 then return false, "too_far" end
-	return true, nil
+
+	function TargetHelpers.IsPVPEnabled(plr)
+		return plr ~= nil and plr:GetAttribute("PvpDisabled") ~= true
+	end
+
+	function TargetHelpers.GetLevel(plr)
+		if not plr then return nil end
+		local obj = (plr:FindFirstChild("Data") and plr.Data:FindFirstChild("Level"))
+			or (plr:FindFirstChild("leaderstats") and plr.leaderstats:FindFirstChild("Level"))
+		return obj and tonumber(obj.Value) or nil
+	end
+
+	function TargetHelpers.Evaluate(plr)
+		if not plr or plr == LocalPlayer then return false, "self" end
+		local char = plr.Character
+		if not char then return false, "no_character" end
+		local hrp = char:FindFirstChild("HumanoidRootPart")
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if not hrp or not hum then return false, "missing_parts" end
+		if hum.Health <= 0 then return false, "dead" end
+		if hrp.Position.Y < -100 then return false, "too_low" end
+		if TargetHelpers.IsInFriendlyPvp(plr) then return false, "friendly_pvp" end
+		if TargetHelpers.IsInSafeZone(plr) and not (plr == Bounty.Target and Stay.Combat.Engaged
+			and Stay.Combat.Player == plr and Stay.Combat.Character == char
+			and Stay.Combat.OwnCharacter == LocalPlayer.Character) then
+			return false, "safe_zone"
+		end
+		if not TargetHelpers.IsPVPEnabled(plr) then return false, "pvp_disabled" end
+		local myTeam, tgTeam = LocalPlayer.Team, plr.Team
+		if myTeam and tgTeam and myTeam.Name == "Marines" and tgTeam.Name == "Marines" then
+			return false, "same_team"
+		end
+		local myLv, tgLv = TargetHelpers.GetLevel(LocalPlayer), TargetHelpers.GetLevel(plr)
+		if myLv and tgLv and math.abs(myLv - tgLv) > 700 then return false, "level_gap" end
+		local myHRP = GetHRP(LocalPlayer)
+		if not myHRP then return false, "no_local_hrp" end
+		if (hrp.Position - myHRP.Position).Magnitude > 30000 then return false, "too_far" end
+		return true, nil
+	end
 end
 
-local TARGET_SKIP_TIME = 30
-
-local LockGuard = {
-	Counts = {},
-	Blacklist = {}
-}
-
+local LockGuard = { Counts = {}, Blacklist = {} }
 do
 	local MAX_LOCKS_PER_PLAYER = 3
-
-	local function PlayerKey(plr)
+	local function playerKey(plr)
 		local id = plr and plr.UserId
 		if id and id ~= 0 then return tostring(id) end
 		return plr and plr.Name or "?"
 	end
-
-	function LockGuard.GetCount(plr)
-		return tonumber(LockGuard.Counts[PlayerKey(plr)]) or 0
-	end
-
-	function LockGuard.IsBlacklisted(plr)
-		return LockGuard.Blacklist[PlayerKey(plr)] ~= nil
-	end
-
+	function LockGuard.GetCount(plr) return tonumber(LockGuard.Counts[playerKey(plr)]) or 0 end
+	function LockGuard.IsBlacklisted(plr) return LockGuard.Blacklist[playerKey(plr)] ~= nil end
 	function LockGuard.RegisterLock(plr)
 		if not plr then return end
-		local key = PlayerKey(plr)
+		local key = playerKey(plr)
 		local n = LockGuard.GetCount(plr) + 1
 		LockGuard.Counts[key] = n
-		if n >= MAX_LOCKS_PER_PLAYER then
-			LockGuard.Blacklist[key] = plr.Name
-		end
+		if n >= MAX_LOCKS_PER_PLAYER then LockGuard.Blacklist[key] = plr.Name end
 	end
-
 	function LockGuard.IsLockedOut(plr)
-		if LockGuard.IsBlacklisted(plr) then return true end
-		return LockGuard.GetCount(plr) >= MAX_LOCKS_PER_PLAYER
+		return LockGuard.IsBlacklisted(plr) or LockGuard.GetCount(plr) >= MAX_LOCKS_PER_PLAYER
 	end
 end
 
@@ -841,18 +673,14 @@ local function GetNearestTarget()
 	local best, bestDist = nil, math.huge
 	local now = tick()
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if TempSkipUntil[plr] and now >= TempSkipUntil[plr] then
-			TempSkipUntil[plr] = nil
+		if Bounty.TempSkip[plr] and now >= Bounty.TempSkip[plr] then
+			Bounty.TempSkip[plr] = nil
 		end
-		if not TempSkipUntil[plr] and not LockGuard.IsLockedOut(plr) then
-			local ok = select(1, EvaluateTarget(plr))
-			if ok then
-				local hrp = plr.Character:FindFirstChild("HumanoidRootPart")
-				local dist = (hrp.Position - myHRP.Position).Magnitude
-				if dist < bestDist then
-					best = plr
-					bestDist = dist
-				end
+		if not Bounty.TempSkip[plr] and not LockGuard.IsLockedOut(plr) and TargetHelpers.Evaluate(plr) then
+			local dist = (plr.Character.HumanoidRootPart.Position - myHRP.Position).Magnitude
+			if dist < bestDist then
+				best = plr
+				bestDist = dist
 			end
 		end
 	end
@@ -860,101 +688,88 @@ local function GetNearestTarget()
 end
 
 local function UpdateAimTarget()
-	local root = CurrentTargetRoot
+	local root = Bounty.TargetRoot
 	if root and root.Parent then
-		Aim.Part = root
-		Aim.Pos = root.CFrame
-		Aim.Position = root.Position
+		Aim.Part, Aim.Pos, Aim.Position = root, root.CFrame, root.Position
 	else
-		Aim.Part = nil
-		Aim.Pos = nil
-		Aim.Position = nil
+		Aim.Part, Aim.Pos, Aim.Position = nil, nil, nil
 	end
 end
 
-local function InstallMouseModuleHook()
-	if Aim.MouseHookInstalled then return true end
-	if type(getrawmetatable) ~= "function" or type(setreadonly) ~= "function" then return false end
-	local mod = ReplicatedStorage:FindFirstChild("Mouse")
-	if not mod then return false end
-	local okRequire, mouseMod = pcall(require, mod)
-	if not okRequire or type(mouseMod) ~= "table" then return false end
-	local ok = pcall(function()
-		local store = { Hit = rawget(mouseMod, "Hit"), Target = rawget(mouseMod, "Target") }
-		local mt = getrawmetatable(mouseMod) or {}
-		setreadonly(mt, false)
-		rawset(mouseMod, "Hit", nil)
-		rawset(mouseMod, "Target", nil)
-		mt.__index = function(self, key)
-			if Aim.Position then
-				if key == "Hit" then return Aim.Pos or CFrame.new(Aim.Position) end
-				if key == "Target" and Aim.Part then return Aim.Part end
-			end
-			local value = rawget(self, key)
-			if value ~= nil then return value end
-			return store[key]
-		end
-		mt.__newindex = function(self, key, value)
-			if key == "Hit" or key == "Target" then
-				store[key] = value
-			else
-				rawset(self, key, value)
-			end
-		end
-		setreadonly(mt, true)
-		Aim.MouseMod = mouseMod
-		Aim.MouseStore = store
-		Aim.MouseMT = mt
-		Aim.MouseHookInstalled = true
-	end)
-	return ok
-end
-
-local function InstallGameMouseHook()
-	if Aim.GameHookReady then return true end
-	if type(getrawmetatable) ~= "function" or type(newcclosure) ~= "function" then return false end
-	local mouse = LocalPlayer:GetMouse()
-	if not mouse then return false end
-	local gmt = getrawmetatable(game)
-	if not gmt then return false end
-	local ok = pcall(function()
-		setreadonly(gmt, false)
-		local oldIndex = gmt.__index
-		gmt.__index = newcclosure(function(self, key)
-			local targetPos = Aim.Position
-			if targetPos and self == mouse and not checkcaller() then
-				local cam = Workspace.CurrentCamera
-				local camPos = cam and cam.CFrame.Position or nil
-				if key == "Hit" then return Aim.Pos or CFrame.new(targetPos) end
-				if key == "Target" then return Aim.Part end
-				if camPos then
-					local dir = targetPos - camPos
-					if key == "UnitRay" then return Ray.new(camPos, dir.Unit) end
-					if key == "Origin" then return CFrame.new(camPos) end
-					if key == "Direction" then return dir.Unit end
+do
+	local function installMouseModuleHook()
+		if Aim.MouseHookInstalled then return true end
+		if type(getrawmetatable) ~= "function" or type(setreadonly) ~= "function" then return false end
+		local mod = ReplicatedStorage:FindFirstChild("Mouse")
+		if not mod then return false end
+		local okRequire, mouseMod = pcall(require, mod)
+		if not okRequire or type(mouseMod) ~= "table" then return false end
+		return pcall(function()
+			local store = { Hit = rawget(mouseMod, "Hit"), Target = rawget(mouseMod, "Target") }
+			local mt = getrawmetatable(mouseMod) or {}
+			setreadonly(mt, false)
+			rawset(mouseMod, "Hit", nil)
+			rawset(mouseMod, "Target", nil)
+			mt.__index = function(self, key)
+				if Aim.Position then
+					if key == "Hit" then return Aim.Pos or CFrame.new(Aim.Position) end
+					if key == "Target" and Aim.Part then return Aim.Part end
 				end
+				local value = rawget(self, key)
+				return value ~= nil and value or store[key]
 			end
-			if type(oldIndex) == "function" then return oldIndex(self, key) end
-			if type(oldIndex) == "table" then return oldIndex[key] end
-			return nil
+			mt.__newindex = function(self, key, value)
+				if key == "Hit" or key == "Target" then store[key] = value else rawset(self, key, value) end
+			end
+			setreadonly(mt, true)
+			Aim.MouseMod, Aim.MouseStore, Aim.MouseMT, Aim.MouseHookInstalled = mouseMod, store, mt, true
 		end)
-		setreadonly(gmt, true)
-		Aim.MouseGame = mouse
-		Aim.GameHookReady = true
-	end)
-	return ok
-end
+	end
 
-local function InstallAimHooks()
-	SafeCall(InstallGameMouseHook)
-	if SafeCall(InstallMouseModuleHook) then return end
-	task.spawn(function()
-		local deadline = tick() + 10
-		while tick() < deadline do
-			if InstallMouseModuleHook() then return end
-			task.wait(0.5)
-		end
-	end)
+	local function installGameMouseHook()
+		if Aim.GameHookReady then return true end
+		if type(getrawmetatable) ~= "function" or type(newcclosure) ~= "function" then return false end
+		local mouse = LocalPlayer:GetMouse()
+		if not mouse then return false end
+		local gmt = getrawmetatable(game)
+		if not gmt then return false end
+		return pcall(function()
+			setreadonly(gmt, false)
+			local oldIndex = gmt.__index
+			gmt.__index = newcclosure(function(self, key)
+				local targetPos = Aim.Position
+				if targetPos and self == mouse and not checkcaller() then
+					local cam = Workspace.CurrentCamera
+					local camPos = cam and cam.CFrame.Position or nil
+					if key == "Hit" then return Aim.Pos or CFrame.new(targetPos) end
+					if key == "Target" then return Aim.Part end
+					if camPos then
+						local dir = targetPos - camPos
+						if key == "UnitRay" then return Ray.new(camPos, dir.Unit) end
+						if key == "Origin" then return CFrame.new(camPos) end
+						if key == "Direction" then return dir.Unit end
+					end
+				end
+				if type(oldIndex) == "function" then return oldIndex(self, key) end
+				if type(oldIndex) == "table" then return oldIndex[key] end
+				return nil
+			end)
+			setreadonly(gmt, true)
+			Aim.MouseGame, Aim.GameHookReady = mouse, true
+		end)
+	end
+
+	function InstallAimHooks()
+		SafeCall(installGameMouseHook)
+		if SafeCall(installMouseModuleHook) then return end
+		task.spawn(function()
+			local deadline = tick() + 10
+			while tick() < deadline do
+				if installMouseModuleHook() then return end
+				task.wait(0.5)
+			end
+		end)
+	end
 end
 
 RunService.RenderStepped:Connect(UpdateAimTarget)
@@ -968,141 +783,91 @@ local RJR = {
 	OffsetRadius = 10,
 	OffsetRefresh = 0.7,
 	TweenRefreshDist = 4,
-	Tween = game:GetService("TweenService")
+	Tween = game:GetService("TweenService"),
+	ActiveTweenSpeed = nil,
+	WalkPlane = nil,
+	WalkOriginal = nil,
+	WalkApplied = nil,
+	WaterCheckedAt = nil,
+	WaterSample = nil,
+	WaterY = nil,
+	WaterParams = nil,
 }
 
-local function StopTween()
-	if ActiveTween then
-		ActiveTween:Cancel()
-		ActiveTween = nil
+local Noclip = { Conn = nil, DescConn = nil, Char = nil, Parts = nil, Saved = nil }
+do
+	local function strip(part, saved)
+		if part:IsA("BasePart") and part.CanCollide then
+			saved[part] = true
+			part.CanCollide = false
+		end
 	end
-	TweenTargetPos = nil
-end
-
-local Noclip = {
-	Conn = nil,
-	DescConn = nil,
-	Char = nil,
-	Parts = nil,
-	Saved = nil
-}
-
-local function NoclipStrip(part, saved)
-	if part:IsA("BasePart") and part.CanCollide then
-		saved[part] = true
-		part.CanCollide = false
+	local function restore(saved)
+		if not saved then return end
+		for part in pairs(saved) do
+			pcall(function() if part.Parent then part.CanCollide = true end end)
+		end
 	end
-end
-
-local function NoclipRestore(saved)
-	if not saved then return end
-	for part in pairs(saved) do
-		pcall(function()
-			if part.Parent then
-				part.CanCollide = true
+	local function bind(char)
+		restore(Noclip.Saved)
+		Noclip.Saved, Noclip.Char, Noclip.Parts = {}, char, {}
+		if Noclip.DescConn then Noclip.DescConn:Disconnect(); Noclip.DescConn = nil end
+		for _, d in ipairs(char:GetDescendants()) do
+			if d:IsA("BasePart") then Noclip.Parts[#Noclip.Parts + 1] = d; strip(d, Noclip.Saved) end
+		end
+		Noclip.DescConn = char.DescendantAdded:Connect(function(d)
+			if d:IsA("BasePart") then Noclip.Parts[#Noclip.Parts + 1] = d; strip(d, Noclip.Saved) end
+		end)
+	end
+	function NoclipStart()
+		if Noclip.Conn then return end
+		Noclip.Saved = {}
+		if LocalPlayer.Character then bind(LocalPlayer.Character) end
+		Noclip.Conn = RunService.Stepped:Connect(function()
+			local current = LocalPlayer.Character
+			if not current then return end
+			if current ~= Noclip.Char then bind(current); return end
+			local parts = Noclip.Parts
+			if not parts then return end
+			for i = #parts, 1, -1 do
+				local part = parts[i]
+				if not part.Parent then table.remove(parts, i)
+				elseif part.CanCollide then part.CanCollide = false end
 			end
 		end)
 	end
-end
-
-local function NoclipBind(char)
-	NoclipRestore(Noclip.Saved)
-	Noclip.Saved = {}
-	Noclip.Char = char
-	Noclip.Parts = {}
-	if Noclip.DescConn then
-		Noclip.DescConn:Disconnect()
-		Noclip.DescConn = nil
+	function NoclipStop()
+		if Noclip.Conn then Noclip.Conn:Disconnect(); Noclip.Conn = nil end
+		if Noclip.DescConn then Noclip.DescConn:Disconnect(); Noclip.DescConn = nil end
+		restore(Noclip.Saved)
+		Noclip.Char, Noclip.Parts, Noclip.Saved = nil, nil, nil
 	end
-	for _, d in ipairs(char:GetDescendants()) do
-		if d:IsA("BasePart") then
-			Noclip.Parts[#Noclip.Parts + 1] = d
-			NoclipStrip(d, Noclip.Saved)
-		end
-	end
-	Noclip.DescConn = char.DescendantAdded:Connect(function(d)
-		if d:IsA("BasePart") then
-			Noclip.Parts[#Noclip.Parts + 1] = d
-			NoclipStrip(d, Noclip.Saved)
-		end
-	end)
-end
-
-local function NoclipStart()
-	if Noclip.Conn then return end
-	Noclip.Saved = {}
-	local char = LocalPlayer.Character
-	if char then NoclipBind(char) end
-	Noclip.Conn = RunService.Stepped:Connect(function()
-		local current = LocalPlayer.Character
-		if not current then return end
-		if current ~= Noclip.Char then
-			NoclipBind(current)
-			return
-		end
-		local parts = Noclip.Parts
-		if not parts then return end
-		for i = #parts, 1, -1 do
-			local part = parts[i]
-			if not part.Parent then
-				table.remove(parts, i)
-			elseif part.CanCollide then
-				part.CanCollide = false
-			end
-		end
-	end)
-end
-
-local function NoclipStop()
-	if Noclip.Conn then
-		Noclip.Conn:Disconnect()
-		Noclip.Conn = nil
-	end
-	if Noclip.DescConn then
-		Noclip.DescConn:Disconnect()
-		Noclip.DescConn = nil
-	end
-	NoclipRestore(Noclip.Saved)
-	Noclip.Char = nil
-	Noclip.Parts = nil
-	Noclip.Saved = nil
 end
 
 local function SetCollide()
 	local char = LocalPlayer.Character
 	if not char then return end
 	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			if part.Name == "HumanoidRootPart"
-				or part.Name:find("LowerTorso")
-				or part.Name:find("UpperTorso") then
-				part.CanCollide = true
-			end
+		if part:IsA("BasePart") and (part.Name == "HumanoidRootPart" or part.Name:find("LowerTorso") or part.Name:find("UpperTorso")) then
+			part.CanCollide = true
 		end
 	end
 end
 
 function RJR:IsV4()
-	local char = LocalPlayer.Character
-	local transformed = char and char:FindFirstChild("RaceTransformed")
+	local transformed = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("RaceTransformed")
 	return transformed ~= nil and transformed.Value == true
 end
-function RJR:Speed()
-	return self:IsV4() and 250 or self.TweenSpeed
-end
-function RJR:SnapRange()
-	return self:IsV4() and 100 or self.SnapDist
-end
+function RJR:Speed() return self:IsV4() and 250 or self.TweenSpeed end
+function RJR:SnapRange() return self:IsV4() and 100 or self.SnapDist end
+
 function RJR:ApplyWaterWalk(on)
 	local map = Workspace:FindFirstChild("Map")
 	local plane = map and map:FindFirstChild("WaterBase-Plane")
 	if not plane or not plane:IsA("BasePart") then plane = nil end
 	if self.WalkPlane and (self.WalkPlane ~= plane or not on) then
-		pcall(function()
-			if self.WalkPlane.Size == self.WalkApplied then self.WalkPlane.Size = self.WalkOriginal end
-		end)
-		self.WalkPlane, self.WalkOriginal, self.WalkApplied = nil, nil, nil
-		self.WaterCheckedAt, self.WaterSample = nil, nil
+		pcall(function() if self.WalkPlane.Size == self.WalkApplied then self.WalkPlane.Size = self.WalkOriginal end end)
+		self.WalkPlane, self.WalkOriginal, self.WalkApplied, self.WaterCheckedAt, self.WaterSample = nil, nil, nil, nil, nil
 	end
 	if on and plane then
 		if self.WalkPlane ~= plane then
@@ -1130,6 +895,7 @@ function RJR:WaterSurface()
 	self.WaterY = self.WaterPlane and self.WaterPlane.Position.Y + self.WaterPlane.Size.Y * 0.5 or nil
 	return self.WaterY, self.WaterPlane
 end
+
 function RJR:WaterFloor(pos)
 	local surface, plane = self:WaterSurface()
 	if surface and pos.Y < surface - 80 then return nil end
@@ -1141,20 +907,18 @@ function RJR:WaterFloor(pos)
 		self.WaterParams = RaycastParams.new()
 		self.WaterParams.FilterType = Enum.RaycastFilterType.Exclude
 		self.WaterParams.IgnoreWater = false
+		self.WaterParams.FilterDescendantsInstances = {
+			LocalPlayer.Character, Workspace:FindFirstChild("Characters"),
+			Workspace.CurrentCamera, Workspace:FindFirstChild("_WorldOrigin")
+		}
 	end
-	local excluded = {}
-	for _, obj in pairs({ LocalPlayer.Character, Workspace:FindFirstChild("Characters"),
-		Workspace.CurrentCamera, Workspace:FindFirstChild("_WorldOrigin") }) do
-		excluded[#excluded + 1] = obj
-	end
-	self.WaterParams.FilterDescendantsInstances = excluded
 	local top = math.max(pos.Y, surface or pos.Y) + 32
 	local hit = Workspace:Raycast(Vector3.new(pos.X, top, pos.Z), Vector3.new(0, -160, 0), self.WaterParams)
-	local floor
-	if hit and (hit.Material == Enum.Material.Water or hit.Instance == plane) then floor = hit.Position.Y + 12 end
+	local floor = (hit and (hit.Material == Enum.Material.Water or hit.Instance == plane)) and (hit.Position.Y + 12) or nil
 	self.WaterSample = { At = tick(), Pos = Vector3.new(pos.X, 0, pos.Z), Floor = floor }
 	return floor
 end
+
 function RJR:SafeGoal(cf, cruise)
 	if not Settings.WaterWalk then return cf end
 	local surface = self:WaterSurface()
@@ -1170,14 +934,13 @@ local function MoveTo(cf, speed)
 		StopTween()
 		return
 	end
-	local hrp = GetHRP(LocalPlayer)
-	local hum = GetHumanoid(LocalPlayer)
+	local hrp, hum = GetHRP(LocalPlayer), GetHumanoid(LocalPlayer)
 	if not hrp or not hum then return end
 	speed = math.max(tonumber(speed) or RJR:Speed(), 1)
 	cf = RJR:SafeGoal(cf, (cf.Position - hrp.Position).Magnitude > RJR:SnapRange())
-	if ActiveTween and ActiveTween.PlaybackState == Enum.PlaybackState.Playing
+	if Bounty.ActiveTween and Bounty.ActiveTween.PlaybackState == Enum.PlaybackState.Playing
 		and RJR.ActiveTweenSpeed == speed
-		and TweenTargetPos and (cf.Position - TweenTargetPos).Magnitude <= RJR.TweenRefreshDist then
+		and Bounty.TweenTargetPos and (cf.Position - Bounty.TweenTargetPos).Magnitude <= RJR.TweenRefreshDist then
 		return
 	end
 	hrp.AssemblyLinearVelocity = Vector3.zero
@@ -1186,62 +949,148 @@ local function MoveTo(cf, speed)
 	local distance = (cf.Position - hrp.Position).Magnitude
 	StopTween()
 	local tween = RJR.Tween:Create(hrp, TweenInfo.new(distance / speed, Enum.EasingStyle.Linear), { CFrame = cf })
-	ActiveTween = tween
-	TweenTargetPos = cf.Position
-	RJR.ActiveTweenSpeed = speed
+	Bounty.ActiveTween, Bounty.TweenTargetPos, RJR.ActiveTweenSpeed = tween, cf.Position, speed
 	NoclipStart()
 	tween:Play()
 end
 
 local function RandomOffset()
 	local now = tick()
-	if now >= NextOffsetRefresh then
-		OffsetAngle = Random:NextNumber(0, math.pi * 2)
-		NextOffsetRefresh = now + RJR.OffsetRefresh
+	if now >= Bounty.NextOffsetAt then
+		Bounty.OffsetAngle = Bounty.Rng:NextNumber(0, math.pi * 2)
+		Bounty.NextOffsetAt = now + RJR.OffsetRefresh
 	end
-	return Vector3.new(math.cos(OffsetAngle) * RJR.OffsetRadius, 0, math.sin(OffsetAngle) * RJR.OffsetRadius)
+	return Vector3.new(math.cos(Bounty.OffsetAngle) * RJR.OffsetRadius, 0, math.sin(Bounty.OffsetAngle) * RJR.OffsetRadius)
 end
 
-local HopActive
-local ClearFlightComponents
+local HopState = {
+	Phase = "idle",
+	PrepStartY = nil,
+	AscendThread = nil,
+	Interrupted = false,
+	CooldownUntil = 0,
+	WaitUntil = 0,
+	CacheList = nil,
+	Fetching = false,
+}
+local function HopActive() return HopState.Phase ~= "idle" end
+
+local Flight = {
+	Speed = 350, Attachment = nil, Velocity = nil, Force = nil,
+	DescentTime = 0, DescentLastY = nil, DescentLastClock = nil, DescentHRP = nil
+}
+do
+	local function setCharNoclip(char, enabled)
+		if not char then return end
+		for _, part in ipairs(char:GetDescendants()) do
+			if part:IsA("BasePart") then part.CanCollide = not enabled end
+		end
+	end
+	function Flight:Clear()
+		for _, key in ipairs({ "Velocity", "Force", "Attachment" }) do
+			if self[key] then pcall(function() self[key]:Destroy() end); self[key] = nil end
+		end
+		self.DescentTime, self.DescentLastY, self.DescentLastClock, self.DescentHRP = 0, nil, nil, nil
+	end
+	function Flight:Setup(hrp)
+		if self.Velocity and self.Velocity.Parent == hrp and self.Attachment and self.Attachment.Parent == hrp then return end
+		self:Clear()
+		local att = Instance.new("Attachment"); att.Name = "AutoBounty_FlightAttachment"; att.Parent = hrp; self.Attachment = att
+		local lv = Instance.new("LinearVelocity")
+		lv.Name = "AutoBounty_FlightVelocity"; lv.MaxForce = math.huge; lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
+		lv.VectorVelocity = Vector3.zero; lv.Attachment0 = att; lv.Parent = hrp; self.Velocity = lv
+		local totalMass = 0
+		if hrp.Parent then
+			for _, part in ipairs(hrp.Parent:GetDescendants()) do
+				if part:IsA("BasePart") and not part.Massless then totalMass = totalMass + part:GetMass() end
+			end
+		end
+		local vf = Instance.new("VectorForce")
+		vf.Name = "AutoBounty_AntiGravity"; vf.ApplyAtCenterOfMass = true; vf.Attachment0 = att
+		vf.Force = Vector3.new(0, totalMass * Workspace.Gravity, 0); vf.Parent = hrp; self.Force = vf
+	end
+	function Flight:ResetDescent() self.DescentTime, self.DescentLastY, self.DescentLastClock = 0, nil, nil end
+	function Flight:DescentMult(hrp, descending)
+		local now = os.clock()
+		if not hrp then self:ResetDescent(); return 1 end
+		if self.DescentHRP ~= hrp then self.DescentHRP = hrp; self:ResetDescent(); return 1 end
+		local lastY, lastClock = self.DescentLastY, self.DescentLastClock
+		self.DescentLastY, self.DescentLastClock = hrp.Position.Y, now
+		if not lastY or not lastClock then return 1 end
+		local dt = now - lastClock
+		if dt <= 0 then return 1 end
+		if descending and ((lastY - hrp.Position.Y) / dt) >= 5 then
+			self.DescentTime = math.min(self.DescentTime + dt, 1.2)
+		else
+			self.DescentTime = 0
+		end
+		local p = self.DescentTime / 1.2
+		return 1 + (p * p)
+	end
+	function Flight:MoveTo(pos)
+		local hrp = pos and GetHRP(LocalPlayer)
+		if not hrp then return end
+		self:Setup(hrp)
+		local dir = pos - hrp.Position
+		if dir.Magnitude > 0.1 and self.Velocity then
+			self.Velocity.VectorVelocity = dir.Unit * self.Speed * self:DescentMult(hrp, dir.Y < 0)
+		else
+			if self.Velocity then self.Velocity.VectorVelocity = Vector3.zero end
+			self:ResetDescent()
+		end
+	end
+	function Flight:Stop()
+		self:ResetDescent()
+		if self.Velocity then self.Velocity.VectorVelocity = Vector3.zero end
+	end
+	function FleeUpLogic()
+		pcall(function()
+			local char, hum, hrp = LocalPlayer.Character, GetHumanoid(LocalPlayer), GetHRP(LocalPlayer)
+			if not hum or not hrp or hum.Health <= 0 then return end
+			setCharNoclip(char, true)
+			Flight:MoveTo(hrp.Position + Vector3.new(0, 100, 0))
+		end)
+	end
+	Flight.SetCharNoclip = setCharNoclip
+end
+
+local function ResetTarget()
+	Stay.Combat = {}
+	Bounty.Target, Bounty.TargetRoot, Bounty.ChaseSample = nil, nil, nil
+	UpdateAimTarget()
+	StopTween()
+	Bounty.TargetLostAt = tick()
+end
+
+local function SetTarget(plr)
+	if not plr or LockGuard.IsBlacklisted(plr) then return false end
+	LockGuard.RegisterLock(plr)
+	Bounty.Target = plr
+	Stay.Combat = {}
+	Stay:UpdateEngagement(plr)
+	Bounty.TargetRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") or nil
+	Bounty.ChaseSample, Bounty.InvalidSince, Bounty.LockStart = nil, nil, tick()
+	StopTween()
+	if Settings.GravityTP and Bounty.TargetRoot then
+		SafeCall(FireGravityTP, Bounty.TargetRoot)
+	end
+	return true
+end
 
 local function ChaseStep()
-	local myHRP = GetHRP(LocalPlayer)
-	local myHum = GetHumanoid(LocalPlayer)
-	if not myHRP or not myHum or myHum.Health <= 0 then
-		StopTween()
-		NoclipStop()
-		return
-	end
+	local myHRP, myHum = GetHRP(LocalPlayer), GetHumanoid(LocalPlayer)
+	if not myHRP or not myHum or myHum.Health <= 0 then StopTween(); NoclipStop(); return end
+	local targetRoot = (Bounty.Target and Bounty.Target.Character and Bounty.Target.Character:FindFirstChild("HumanoidRootPart")) or Bounty.TargetRoot
+	if not targetRoot or not targetRoot.Parent then StopTween(); NoclipStop(); Bounty.ChaseSample = nil; return end
+	Bounty.TargetRoot, Aim.Part, Aim.Pos = targetRoot, targetRoot, targetRoot.CFrame
+	if Bounty.FleeActive or HopActive() then StopTween(); NoclipStop(); return end
 
-	local targetRoot = CurrentTarget
-		and CurrentTarget.Character
-		and CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
-	if not targetRoot then
-		targetRoot = CurrentTargetRoot
-	end
-	if not targetRoot or not targetRoot.Parent then
-		StopTween()
-		NoclipStop()
-		ChaseSample = nil
-		return
-	end
-	CurrentTargetRoot = targetRoot
-	Aim.Part = targetRoot
-	Aim.Pos = targetRoot.CFrame
-
-	if FleeActive or HopActive() then
-		StopTween()
-		NoclipStop()
-		return
-	end
-
-	-- When F Gravity TP is toggled ON, skip tweening to the next player and use F Gravity TP instead
+	-- When F Gravity TP is ON, remove tween to selected/next player and use F Gravity TP instead
 	if Settings.GravityTP then
 		StopTween()
 		NoclipStop()
-		ChaseSample = nil
-		SafeCall(PerformGravityTP, targetRoot)
+		Bounty.ChaseSample = nil
+		SafeCall(FireGravityTP, targetRoot)
 		return
 	end
 
@@ -1250,519 +1099,175 @@ local function ChaseStep()
 		return
 	end
 
-	local targetPos = targetRoot.Position
-	local vel = Vector3.zero
-	local now = tick()
-	if ChaseSample then
-		local dt = now - ChaseSample.t
-		if dt > 0 and dt < 1 and (targetPos - ChaseSample.pos).Magnitude <= RJR.MaxSampleJump then
-			vel = (targetPos - ChaseSample.pos) / dt
+	local targetPos, vel, now = targetRoot.Position, Vector3.zero, tick()
+	if Bounty.ChaseSample then
+		local dt = now - Bounty.ChaseSample.t
+		if dt > 0 and dt < 1 and (targetPos - Bounty.ChaseSample.pos).Magnitude <= RJR.MaxSampleJump then
+			vel = (targetPos - Bounty.ChaseSample.pos) / dt
 		end
 	end
-	if not ChaseSample or now - ChaseSample.t >= RJR.SampleInterval then
-		ChaseSample = { pos = targetPos, t = now }
+	if not Bounty.ChaseSample or now - Bounty.ChaseSample.t >= RJR.SampleInterval then
+		Bounty.ChaseSample = { pos = targetPos, t = now }
 	end
-
 	MoveTo(targetRoot.CFrame + vel * RJR.PredictLead + RandomOffset(), RJR:Speed())
 end
 
 local function StartChase()
-	if ChaseActive then return end
-	ChaseActive = true
-	ChaseConnection = RunService.Stepped:Connect(function()
-		if not Settings.AutoBounty or not ChaseActive then return end
-		SafeCall(ChaseStep)
+	if Bounty.ChaseActive then return end
+	Bounty.ChaseActive = true
+	Bounty.ChaseConn = RunService.Stepped:Connect(function()
+		if Settings.AutoBounty and Bounty.ChaseActive then SafeCall(ChaseStep) end
 	end)
 end
 
 local function StopChase()
-	ChaseActive = false
-	if ChaseConnection then
-		ChaseConnection:Disconnect()
-		ChaseConnection = nil
-	end
-	StopTween()
-	NoclipStop()
-	SetCollide()
-	ChaseSample = nil
+	Bounty.ChaseActive = false
+	if Bounty.ChaseConn then Bounty.ChaseConn:Disconnect(); Bounty.ChaseConn = nil end
+	StopTween(); NoclipStop(); SetCollide()
+	Bounty.ChaseSample = nil
 end
 
-local function ResetTarget()
-	Stay.Combat = {}
-	CurrentTarget = nil
-	CurrentTargetRoot = nil
-	UpdateAimTarget()
-	ChaseSample = nil
-	StopTween()
-	TargetLostTime = tick()
-end
-
-local function SetTarget(plr)
-	if not plr or LockGuard.IsBlacklisted(plr) then return false end
-	LockGuard.RegisterLock(plr)
-	CurrentTarget = plr
-	Stay.Combat = {}
-	Stay:UpdateEngagement(plr)
-	CurrentTargetRoot = plr and plr.Character
-		and plr.Character:FindFirstChild("HumanoidRootPart") or nil
-	ChaseSample = nil
-	TargetInvalidSince = nil
-	TargetLockStart = tick()
-	StopTween()
-	if Settings.GravityTP and CurrentTargetRoot then
-		SafeCall(PerformGravityTP, CurrentTargetRoot)
-	end
-	return true
-end
-
-local Flight = {
-	Speed = 350,
-	Attachment = nil,
-	Velocity = nil,
-	Force = nil,
-	DescentTime = 0,
-	DescentLastY = nil,
-	DescentLastClock = nil,
-	DescentHRP = nil
-}
-local DESCENT_ACCEL_TIME = 1.2
-
-local function SetCharNoclip(char, enabled)
-	if not char then return end
-	for _, part in ipairs(char:GetDescendants()) do
-		if part:IsA("BasePart") then
-			part.CanCollide = not enabled
-		end
-	end
-end
-
-function ClearFlightComponents()
-	for _, key in ipairs({ "Velocity", "Force", "Attachment" }) do
-		local obj = Flight[key]
-		if obj then
-			pcall(function() obj:Destroy() end)
-			Flight[key] = nil
-		end
-	end
-	Flight.DescentTime = 0
-	Flight.DescentLastY = nil
-	Flight.DescentLastClock = nil
-	Flight.DescentHRP = nil
-end
-
-local function SetupFlightComponents(hrp)
-	if Flight.Velocity and Flight.Velocity.Parent == hrp
-		and Flight.Attachment and Flight.Attachment.Parent == hrp then
-		return
-	end
-
-	ClearFlightComponents()
-
-	local att = Instance.new("Attachment")
-	att.Name = "AutoBounty_FlightAttachment"
-	att.Parent = hrp
-	Flight.Attachment = att
-
-	local lv = Instance.new("LinearVelocity")
-	lv.Name = "AutoBounty_FlightVelocity"
-	lv.MaxForce = math.huge
-	lv.VelocityConstraintMode = Enum.VelocityConstraintMode.Vector
-	lv.VectorVelocity = Vector3.zero
-	lv.Attachment0 = att
-	lv.Parent = hrp
-	Flight.Velocity = lv
-
-	local totalMass = 0
-	local char = hrp.Parent
-	if char then
-		for _, part in ipairs(char:GetDescendants()) do
-			if part:IsA("BasePart") and not part.Massless then
-				totalMass = totalMass + part:GetMass()
-			end
-		end
-	end
-
-	local vf = Instance.new("VectorForce")
-	vf.Name = "AutoBounty_AntiGravity"
-	vf.ApplyAtCenterOfMass = true
-	vf.Attachment0 = att
-	vf.Force = Vector3.new(0, totalMass * Workspace.Gravity, 0)
-	vf.Parent = hrp
-	Flight.Force = vf
-end
-
-local function ResetDescentState()
-	Flight.DescentTime = 0
-	Flight.DescentLastY = nil
-	Flight.DescentLastClock = nil
-end
-
-local function UpdateDescentState(hrp, descending)
-	local now = os.clock()
-
-	if not hrp then
-		ResetDescentState()
-		return 1
-	end
-
-	if Flight.DescentHRP ~= hrp then
-		Flight.DescentHRP = hrp
-		ResetDescentState()
-		return 1
-	end
-
-	local lastY = Flight.DescentLastY
-	local lastClock = Flight.DescentLastClock
-	Flight.DescentLastY = hrp.Position.Y
-	Flight.DescentLastClock = now
-
-	if not lastY or not lastClock then return 1 end
-
-	local dt = now - lastClock
-	if dt <= 0 then return 1 end
-
-	local dropRate = (lastY - hrp.Position.Y) / dt
-	if descending and dropRate >= 5 then
-		Flight.DescentTime = math.min(Flight.DescentTime + dt, DESCENT_ACCEL_TIME)
-	else
-		Flight.DescentTime = 0
-	end
-
-	local progress = Flight.DescentTime / DESCENT_ACCEL_TIME
-	return 1 + (2.0 - 1) * (progress * progress)
-end
-
-local function FlyMoveTo(pos)
-	if not pos then return end
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	if not hrp then return end
-
-	SetupFlightComponents(hrp)
-
-	local dir = pos - hrp.Position
-	if dir.Magnitude > 0.1 then
-		local mult = UpdateDescentState(hrp, dir.Y < 0)
-		if Flight.Velocity then
-			Flight.Velocity.VectorVelocity = dir.Unit * Flight.Speed * mult
-		end
-	else
-		if Flight.Velocity then
-			Flight.Velocity.VectorVelocity = Vector3.zero
-		end
-		ResetDescentState()
-	end
-end
-
-local function FlyStop()
-	ResetDescentState()
-	if Flight.Velocity then
-		Flight.Velocity.VectorVelocity = Vector3.zero
-	end
-end
-
-local function FleeUpLogic()
-	pcall(function()
-		local char = LocalPlayer.Character
-		local hum = char and char:FindFirstChildOfClass("Humanoid")
-		local hrp = char and char:FindFirstChild("HumanoidRootPart")
-		if not hum or not hrp or hum.Health <= 0 then return end
-
-		SetCharNoclip(char, true)
-		FlyMoveTo(hrp.Position + Vector3.new(0, 100, 0))
-	end)
-end
-
-local function IsMarineTeam()
-	local ok, teamName = pcall(function()
-		return LocalPlayer.Team and LocalPlayer.Team.Name
-	end)
-	if ok and teamName == "Marines" then return true end
-
-	local okData, dataTeam = pcall(function()
-		local data = LocalPlayer:FindFirstChild("Data")
-		local teamVal = data and data:FindFirstChild("Team")
-		return teamVal and teamVal.Value
-	end)
-	return okData and dataTeam == "Marines"
-end
-
-local function IsMarineBountyRiskUI()
-	local mainUI = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Main")
-	local bottomHUD = mainUI and mainUI:FindFirstChild("BottomHUDList")
-	if not bottomHUD then return false end
-
-	local function IsActive(obj)
-		if not obj then return false end
-		return (not obj:IsA("GuiObject")) or obj.Visible
-	end
-
-	if IsActive(bottomHUD:FindFirstChild("CampBounty")) then return true end
-	if IsActive(bottomHUD:FindFirstChild("initHonor")) then return true end
-
-	local inCombatUI = bottomHUD:FindFirstChild("InCombat")
-	local nestedHonor = inCombatUI and inCombatUI:FindFirstChild("initHonor")
-	if IsActive(nestedHonor) then return true end
-
-	return false
-end
-
-local function GetCombatStatus()
-	local mainUI = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Main")
-	local bottomHUD = mainUI and mainUI:FindFirstChild("BottomHUDList")
-	local inCombatUI = bottomHUD and bottomHUD:FindFirstChild("InCombat")
-
-	if inCombatUI and inCombatUI.Visible then
-		local rawText = ""
-		if inCombatUI:IsA("TextLabel") then
-			rawText = inCombatUI.Text
-		else
-			local childText = inCombatUI:FindFirstChildWhichIsA("TextLabel", true)
-			if childText then rawText = childText.Text end
-		end
-
-		local lowerText = string.lower(rawText)
-		local isBountyRisk = string.find(lowerText, "bounty at risk")
-			or string.find(lowerText, "bounty")
-		local isHonorRisk = string.find(lowerText, "honor at risk")
-			or string.find(lowerText, "honor")
-
-		if IsMarineTeam() and (isHonorRisk or IsMarineBountyRiskUI()) then
-			return "BountyAtRisk"
-		end
-		if isBountyRisk or isHonorRisk then
-			return "BountyAtRisk"
-		end
-		return "InCombatNoRisk"
-	end
-
-	if IsMarineTeam() and IsMarineBountyRiskUI() then
-		return "BountyAtRisk"
-	end
-	return "NotInCombat"
-end
-
-local CombatCache, CombatCacheTime = "NotInCombat", 0
+local CombatCheck = { Cache = "NotInCombat", CacheAt = 0 }
 local function IsBountyAtRisk()
 	local now = os.clock()
-	if now - CombatCacheTime >= 0.5 then
-		CombatCacheTime = now
-		CombatCache = GetCombatStatus()
+	if now - CombatCheck.CacheAt < 0.5 then return CombatCheck.Cache == "BountyAtRisk" end
+	CombatCheck.CacheAt = now
+	local function isMarine()
+		if LocalPlayer.Team and LocalPlayer.Team.Name == "Marines" then return true end
+		local d = LocalPlayer:FindFirstChild("Data")
+		local tv = d and d:FindFirstChild("Team")
+		return tv and tv.Value == "Marines"
 	end
-	return CombatCache == "BountyAtRisk"
+	local mainUI = LocalPlayer:FindFirstChild("PlayerGui") and LocalPlayer.PlayerGui:FindFirstChild("Main")
+	local bottomHUD = mainUI and mainUI:FindFirstChild("BottomHUDList")
+	local function uiActive(obj) return obj ~= nil and ((not obj:IsA("GuiObject")) or obj.Visible) end
+	local marineRiskUI = bottomHUD and (uiActive(bottomHUD:FindFirstChild("CampBounty"))
+		or uiActive(bottomHUD:FindFirstChild("initHonor"))
+		or (bottomHUD:FindFirstChild("InCombat") and uiActive(bottomHUD.InCombat:FindFirstChild("initHonor"))))
+	local combatUI = bottomHUD and bottomHUD:FindFirstChild("InCombat")
+	if combatUI and combatUI.Visible then
+		local lbl = combatUI:IsA("TextLabel") and combatUI or combatUI:FindFirstChildWhichIsA("TextLabel", true)
+		local low = string.lower(lbl and lbl.Text or "")
+		local risk = low:find("bounty", 1, true) or low:find("honor", 1, true)
+		CombatCheck.Cache = ((isMarine() and (risk or marineRiskUI)) or risk) and "BountyAtRisk" or "InCombatNoRisk"
+		return CombatCheck.Cache == "BountyAtRisk"
+	end
+	CombatCheck.Cache = (isMarine() and marineRiskUI) and "BountyAtRisk" or "NotInCombat"
+	return CombatCheck.Cache == "BountyAtRisk"
 end
 
 local HopMinPlayers, HopMaxPlayers = 1, 12
+local HopMinBounty, HopMaxBounty = 0, 999999999
 local function ApplyPlayerRange(label)
 	local a, b = tostring(label):match("(%d+)%-(%d+)")
-	HopMinPlayers = tonumber(a) or 1
-	HopMaxPlayers = tonumber(b) or 12
+	HopMinPlayers, HopMaxPlayers = tonumber(a) or 1, tonumber(b) or 12
 end
-ApplyPlayerRange(Settings.HopPlayerRange)
-
-local HopMinBounty, HopMaxBounty = 0, 999999999
 local function ApplyBountyRange(label)
 	local numText = tostring(label):match("([%d%.]+%s*[Mm]?)")
 	if numText then
 		local num, unit = numText:match("([%d%.]+)%s*([Mm]?)")
 		local value = tonumber(num) or 0
 		if unit and unit:lower() == "m" then value = value * 1000000 end
-		HopMinBounty = value + 1
-		HopMaxBounty = 999999999
+		HopMinBounty, HopMaxBounty = value + 1, 999999999
 	else
-		HopMinBounty = 0
-		HopMaxBounty = 999999999
+		HopMinBounty, HopMaxBounty = 0, 999999999
 	end
 end
+ApplyPlayerRange(Settings.HopPlayerRange)
 ApplyBountyRange(Settings.HopBountyRange)
 
-local function FormatNumber(n)
-	local s = tostring(math.floor(tonumber(n) or 0))
-	local left, num, right = s:match("^([^%d]*%d)(%d*)(.-)$")
-	return left .. (num:reverse():gsub("(%d%d%d)", "%1,"):reverse()) .. right
-end
-
 local HUD = {}
+do
+	local RE_EXECUTE_URL = "https://rjr-loader.top/script/auto_bounty"
+	local START_TICK = tick()
+	local CARRY = tonumber(getgenv and getgenv().AutoBountyRunTime) or 0
+	local baseVal, pendingVal, earnedVal = nil, nil, 0
 
-local function SetupHUD()
-	local SCRIPT_START_TICK = tick()
-	local RunTimeCarry = tonumber(getgenv and getgenv().AutoBountyRunTime) or 0
-	local BountyBase = nil
-	local BountyPending = nil
-	local LastEarned = 0
-
-	local function GetMyBounty()
+	local function getMyBounty()
 		local stats = LocalPlayer:FindFirstChild("leaderstats")
-		local value = stats and stats:FindFirstChild("Bounty/Honor")
-		return value and tonumber(value.Value) or nil
+		local v = stats and stats:FindFirstChild("Bounty/Honor")
+		return v and tonumber(v.Value) or nil
 	end
-
-	local function GetRunTime()
-		return RunTimeCarry + (tick() - SCRIPT_START_TICK)
-	end
-
-	local function GetBountyBase()
-		local current = GetMyBounty()
-		if BountyBase ~= nil then return BountyBase end
-		if not current then return nil end
-		if BountyPending == current then
-			BountyBase = current
-		else
-			BountyPending = current
-			return nil
+	local function getRunTime() return CARRY + (tick() - START_TICK) end
+	local function getEarned()
+		local cur = getMyBounty()
+		if not cur then return earnedVal end
+		if not baseVal then
+			if pendingVal == cur then baseVal = cur else pendingVal = cur; return earnedVal end
 		end
-		return BountyBase
+		earnedVal = cur - baseVal
+		return earnedVal
 	end
-
-	local function GetEarnedBounty()
-		local current = GetMyBounty()
-		if not current then return LastEarned end
-		local base = GetBountyBase()
-		if base == nil then return LastEarned end
-		LastEarned = current - base
-		return LastEarned
+	local function fmtNum(n)
+		local s = tostring(math.floor(tonumber(n) or 0))
+		local l, m, r = s:match("^([^%d]*%d)(%d*)(.-)$")
+		return l .. (m:reverse():gsub("(%d%d%d)", "%1,"):reverse()) .. r
 	end
-
-	local function FormatRunTime(seconds)
-		seconds = math.max(math.floor(tonumber(seconds) or 0), 0)
-		local h = math.floor(seconds / 3600)
-		local m = math.floor(seconds % 3600 / 60)
-		local s = seconds % 60
-		return string.format("%02d:%02d:%02d", h, m, s)
+	local function fmtTime(sec)
+		sec = math.max(math.floor(tonumber(sec) or 0), 0)
+		return string.format("%02d:%02d:%02d", math.floor(sec / 3600), math.floor(sec % 3600 / 60), sec % 60)
 	end
-
-	local function GetInfoPanelParent()
-		local parent
-		pcall(function()
-			if type(gethui) == "function" then parent = gethui() end
-		end)
-		if parent then return parent end
+	local function getParent()
+		local p; pcall(function() if type(gethui) == "function" then p = gethui() end end)
+		if p then return p end
 		local ok, core = pcall(function() return game:GetService("CoreGui") end)
-		if ok and core then return core end
-		return LocalPlayer:FindFirstChild("PlayerGui")
+		return (ok and core) or LocalPlayer:FindFirstChild("PlayerGui")
 	end
-
-	local function CreateInfoPanel()
-		local parent = GetInfoPanelParent()
-		if not parent then return nil end
-		local existing = parent:FindFirstChild("AutoBountyInfoPanel")
-		if existing then existing:Destroy() end
-
-		local gui = Instance.new("ScreenGui")
-		gui.Name = "AutoBountyInfoPanel"
-		gui.ResetOnSpawn = false
-		gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
-		gui.DisplayOrder = 100
-		gui.Parent = parent
-
-		local PANEL_COLUMNS = 2
-
-		local bar = Instance.new("Frame")
-		bar.Name = "Bar"
-		bar.AnchorPoint = Vector2.new(0.5, 0)
-		bar.Position = UDim2.new(0.5, 0, 0, 0)
-		bar.Size = UDim2.new(0, 12 + (PANEL_COLUMNS - 1) * 134 + 140, 0, 42)
-		bar.BackgroundColor3 = Color3.fromRGB(18, 18, 18)
-		bar.BackgroundTransparency = 0.15
-		bar.BorderSizePixel = 0
-		bar.Parent = gui
+	local panel, labels
+	local function createPanel()
+		local p = getParent(); if not p then return nil, nil end
+		local old = p:FindFirstChild("AutoBountyInfoPanel"); if old then old:Destroy() end
+		local gui = Instance.new("ScreenGui"); gui.Name = "AutoBountyInfoPanel"; gui.ResetOnSpawn = false
+		gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; gui.DisplayOrder = 100; gui.Parent = p
+		local bar = Instance.new("Frame"); bar.Name = "Bar"; bar.AnchorPoint = Vector2.new(0.5, 0)
+		bar.Position = UDim2.new(0.5, 0, 0, 0); bar.Size = UDim2.new(0, 286, 0, 42)
+		bar.BackgroundColor3 = Color3.fromRGB(18, 18, 18); bar.BackgroundTransparency = 0.15; bar.BorderSizePixel = 0; bar.Parent = gui
 		Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 8)
-
-		local stroke = Instance.new("UIStroke", bar)
-		stroke.Thickness = 1
-		stroke.Color = Color3.fromRGB(70, 70, 70)
-
-		local labels = {}
-
-		local function MakeColumn(index, title)
-			local col = Instance.new("Frame")
-			col.Name = title
-			col.BackgroundTransparency = 1
-			col.Position = UDim2.new(0, 12 + (index - 1) * 134, 0, 4)
-			col.Size = UDim2.new(0, 130, 0, 34)
-			col.Parent = bar
-
-			local caption = Instance.new("TextLabel")
-			caption.BackgroundTransparency = 1
-			caption.Position = UDim2.new(0, 0, 0, 0)
-			caption.Size = UDim2.new(1, 0, 0, 14)
-			caption.Font = Enum.Font.GothamMedium
-			caption.Text = title
-			caption.TextSize = 10
-			caption.TextColor3 = Color3.fromRGB(150, 150, 150)
-			caption.TextXAlignment = Enum.TextXAlignment.Left
-			caption.Parent = col
-
-			local value = Instance.new("TextLabel")
-			value.Name = "Value"
-			value.BackgroundTransparency = 1
-			value.Position = UDim2.new(0, 0, 0, 14)
-			value.Size = UDim2.new(1, 0, 0, 18)
-			value.Font = Enum.Font.GothamBold
-			value.Text = "-"
-			value.TextSize = 15
-			value.TextColor3 = Color3.fromRGB(255, 255, 255)
-			value.TextXAlignment = Enum.TextXAlignment.Left
-			value.Parent = col
-
-			labels[title] = value
-			return col
+		local stroke = Instance.new("UIStroke", bar); stroke.Thickness = 1; stroke.Color = Color3.fromRGB(70, 70, 70)
+		local out = {}
+		for idx, title in ipairs({ "Bounty", "Runtime" }) do
+			local col = Instance.new("Frame"); col.Name = title; col.BackgroundTransparency = 1
+			col.Position = UDim2.new(0, 12 + (idx - 1) * 134, 0, 4); col.Size = UDim2.new(0, 130, 0, 34); col.Parent = bar
+			local cap = Instance.new("TextLabel"); cap.BackgroundTransparency = 1; cap.Size = UDim2.new(1, 0, 0, 14)
+			cap.Font = Enum.Font.GothamMedium; cap.Text = title; cap.TextSize = 10; cap.TextColor3 = Color3.fromRGB(150, 150, 150)
+			cap.TextXAlignment = Enum.TextXAlignment.Left; cap.Parent = col
+			local val = Instance.new("TextLabel"); val.Name = "Value"; val.BackgroundTransparency = 1
+			val.Position = UDim2.new(0, 0, 0, 14); val.Size = UDim2.new(1, 0, 0, 18); val.Font = Enum.Font.GothamBold
+			val.Text = "-"; val.TextSize = 15; val.TextColor3 = Color3.fromRGB(255, 255, 255); val.TextXAlignment = Enum.TextXAlignment.Left; val.Parent = col
+			out[title] = val
 		end
-
-		MakeColumn(1, "Bounty")
-		MakeColumn(2, "Runtime")
-
-		for i = 1, PANEL_COLUMNS - 1 do
-			local divider = Instance.new("Frame")
-			divider.BackgroundColor3 = Color3.fromRGB(60, 60, 60)
-			divider.BorderSizePixel = 0
-			divider.Position = UDim2.new(0, 6 + i * 134, 0, 8)
-			divider.Size = UDim2.new(0, 1, 0, 26)
-			divider.Parent = bar
-		end
-
-		return gui, labels
+		local div = Instance.new("Frame"); div.BackgroundColor3 = Color3.fromRGB(60, 60, 60); div.BorderSizePixel = 0
+		div.Position = UDim2.new(0, 140, 0, 8); div.Size = UDim2.new(0, 1, 0, 26); div.Parent = bar
+		return gui, out
 	end
-
-	local InfoPanel, InfoLabels = CreateInfoPanel()
-
-	local function SetLabelText(label, text)
-		if not label or label.Text == text then return end
-		pcall(function() label.Text = text end)
-	end
-
+	panel, labels = createPanel()
 	task.spawn(function()
 		while true do
 			task.wait(0.5)
 			local ok = pcall(function()
-				if not InfoLabels then
-					InfoPanel, InfoLabels = CreateInfoPanel()
-					if not InfoLabels then return end
-				end
-				local current = GetMyBounty()
-				SetLabelText(InfoLabels["Bounty"], current and FormatNumber(current) or "-")
-				SetLabelText(InfoLabels["Runtime"], FormatRunTime(GetRunTime()))
+				if not labels then panel, labels = createPanel() end
+				if not labels then return end
+				local cur = getMyBounty()
+				local bText, rText = cur and fmtNum(cur) or "-", fmtTime(getRunTime())
+				if labels["Bounty"].Text ~= bText then labels["Bounty"].Text = bText end
+				if labels["Runtime"].Text ~= rText then labels["Runtime"].Text = rText end
 			end)
-			if not ok then
-				LastCaughtError = "Info panel update error"
-			end
+			if not ok then LastCaughtError = "Info panel update error" end
 		end
 	end)
-
-	local function BuildReExecuteScript()
-		GetEarnedBounty()
+	HUD.GetPanelParent, HUD.GetRunTime, HUD.GetEarnedBounty = getParent, getRunTime, getEarned
+	HUD.QueueAutoReExecute = function()
+		getEarned()
 		CacheCurrentScriptSource()
-
 		local parts = {
 			"_G.RJR_HUB_autobounty_Loaded = nil",
 			"if getgenv then",
 			"    getgenv().AutoBountyMainLoaded = nil",
 			"    getgenv().AutoBountyMainReady = nil",
-			string.format("    getgenv().AutoBountyRunTime = %.0f", GetRunTime()),
-			string.format("    getgenv().AutoBountyEarned = %.0f", LastEarned),
+			string.format("    getgenv().AutoBountyRunTime = %.0f", getRunTime()),
+			string.format("    getgenv().AutoBountyEarned = %.0f", earnedVal),
 			"end",
 		}
-
 		if not IsPlaceholderUrl(ENGLISH_SCRIPT_URL) then
 			parts[#parts + 1] = string.format([[
 local ok, src = pcall(function() return game:HttpGet(%q) end)
@@ -1772,7 +1277,6 @@ if ok and type(src) == "string" and #src > 500 then
 end
 ]], ENGLISH_SCRIPT_URL)
 		end
-
 		parts[#parts + 1] = string.format([[
 if type(isfile) == "function" and type(readfile) == "function" and isfile(%q) then
     local ok, cached = pcall(readfile, %q)
@@ -1782,2469 +1286,1083 @@ if type(isfile) == "function" and type(readfile) == "function" and isfile(%q) th
     end
 end
 ]], LOCAL_SCRIPT_CACHE, LOCAL_SCRIPT_CACHE)
-
-		return table.concat(parts, "\n") .. "\n"
-	end
-
-	local function QueueAutoReExecute()
-		local source = BuildReExecuteScript()
-		if type(queue_on_teleport) == "function" then
-			return select(1, pcall(queue_on_teleport, source))
-		end
-		if type(queueonteleport) == "function" then
-			return select(1, pcall(queueonteleport, source))
-		end
-		if type(syn) == "table" and type(syn.queue_on_teleport) == "function" then
-			return select(1, pcall(syn.queue_on_teleport, source))
+		parts[#parts + 1] = string.format('loadstring(game:HttpGet("%s"))()', RE_EXECUTE_URL)
+		local src = table.concat(parts, "\n") .. "\n"
+		for _, fn in ipairs({ queue_on_teleport, queueonteleport, type(syn) == "table" and syn.queue_on_teleport or nil }) do
+			if type(fn) == "function" then return select(1, pcall(fn, src)) end
 		end
 		return false
 	end
-
-	HUD.GetPanelParent = GetInfoPanelParent
-	HUD.GetRunTime = GetRunTime
-	HUD.GetEarnedBounty = GetEarnedBounty
-	HUD.QueueAutoReExecute = QueueAutoReExecute
 end
 
-SetupHUD()
+do
+	local function fetchServers(timeout)
+		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+		if not browser then return nil end
+		local servers, pending = {}, 0
+		for page = 1, 100 do
+			pending += 1
+			task.delay(page * 0.02, function()
+				local ok, res = pcall(function() return browser:InvokeServer(page) end)
+				if not ok then
+					for _ = 1, 2 do
+						task.wait(0.5)
+						ok, res = pcall(function() return browser:InvokeServer(page) end)
+						if ok then break end
+					end
+				end
+				if ok and type(res) == "table" then
+					for job, info in pairs(res) do
+						if type(info) == "table" then
+							servers[job] = { Region = tostring(info.Region or "Unknown"), Count = tonumber(info.Count) or 0, Bounty = tonumber(info.Bounty) or 0 }
+						end
+					end
+				end
+				pending -= 1
+			end)
+		end
+		local deadline = tick() + (timeout or 20)
+		while pending > 0 and tick() < deadline do task.wait(0.1) end
+		return servers
+	end
 
-local ServerHopCache = { List = nil, Fetching = false }
+	local function getServers()
+		if HopState.CacheList then return HopState.CacheList end
+		if HopState.Fetching then
+			local deadline = tick() + 25
+			while HopState.Fetching and tick() < deadline do task.wait(0.1) end
+			return HopState.CacheList
+		end
+		HopState.Fetching = true
+		local ok, s = pcall(fetchServers, 20)
+		HopState.Fetching = false
+		if ok and type(s) == "table" and next(s) then HopState.CacheList = s end
+		return HopState.CacheList
+	end
 
-local function FetchServerList(timeout)
-	local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
-	if not browser then return nil end
-	local servers, pending = {}, 0
-	for page = 1, 100 do
-		pending = pending + 1
-		task.delay(page * 0.02, function()
-			local ok, result = pcall(function() return browser:InvokeServer(page) end)
-			if not ok then
-				local tries = 0
-				repeat
-					task.wait(0.5)
-					tries = tries + 1
-					ok, result = pcall(function() return browser:InvokeServer(page) end)
-				until ok or tries >= 2
-			end
-			if ok and type(result) == "table" then
-				for job, info in pairs(result) do
-					if type(info) == "table" then
-						servers[job] = {
-							Region = tostring(info.Region or "Unknown"),
-							Count = tonumber(info.Count) or 0,
-							Bounty = tonumber(info.Bounty) or 0
-						}
+	local function matchRegion(info)
+		local want = tostring(Settings.ServerRegion or "")
+		return info ~= nil and (want == "" or want == "Random" or tostring(info.Region or ""):lower():find(want:lower(), 1, true) ~= nil)
+	end
+
+	local function pickServer(servers)
+		local strict, relaxed = {}, {}
+		if type(servers) == "table" then
+			for job, info in pairs(servers) do
+				if job ~= game.JobId and matchRegion(info) then
+					local entry = { Job = job, Region = info.Region, Count = info.Count, Bounty = info.Bounty }
+					relaxed[#relaxed + 1] = entry
+					local cnt, bty = tonumber(info.Count) or 0, tonumber(info.Bounty) or 0
+					if cnt >= HopMinPlayers and cnt <= HopMaxPlayers and bty >= HopMinBounty and bty <= HopMaxBounty then
+						strict[#strict + 1] = entry
 					end
 				end
 			end
-			pending = pending - 1
+		end
+		if #strict > 0 then return strict[math.random(1, #strict)] end
+		if #relaxed > 0 then return relaxed[math.random(1, #relaxed)] end
+		return nil
+	end
+
+	local function startAscend()
+		if HopState.AscendThread then return end
+		if not HopState.PrepStartY then
+			local hrp0 = GetHRP(LocalPlayer)
+			HopState.PrepStartY = hrp0 and hrp0.Position.Y or 0
+		end
+		HopState.AscendThread = task.spawn(function()
+			while HopActive() do
+				local hrp = GetHRP(LocalPlayer)
+				if hrp then
+					if hrp.Position.Y - HopState.PrepStartY < 1500 then SafeCall(FleeUpLogic) else Flight:Stop() end
+				end
+				task.wait(0.1)
+			end
+			Flight:Stop(); Flight:Clear()
+			if LocalPlayer.Character then Flight.SetCharNoclip(LocalPlayer.Character, false) end
+			HopState.PrepStartY, HopState.AscendThread = nil, nil
 		end)
 	end
-	local deadline = tick() + (timeout or 20)
-	while pending > 0 and tick() < deadline do task.wait(0.1) end
-	return servers
-end
 
-local function GetServerList()
-	if ServerHopCache.List then return ServerHopCache.List end
-	if ServerHopCache.Fetching then
-		local deadline = tick() + 25
-		while ServerHopCache.Fetching and tick() < deadline do task.wait(0.1) end
-		return ServerHopCache.List
-	end
-	ServerHopCache.Fetching = true
-	local ok, servers = pcall(FetchServerList, 20)
-	ServerHopCache.Fetching = false
-	if ok and type(servers) == "table" and next(servers) then
-		ServerHopCache.List = servers
-	end
-	return ServerHopCache.List
-end
-
-local function MatchRegion(info)
-	if not info then return false end
-	local want = tostring(Settings.ServerRegion or "")
-	if want == "" or want == "Random" then return true end
-	return tostring(info.Region or ""):lower():find(want:lower(), 1, true) ~= nil
-end
-
-local function MatchServer(info)
-	if not info then return false end
-	if not MatchRegion(info) then return false end
-	local count = tonumber(info.Count) or 0
-	if count < HopMinPlayers or count > HopMaxPlayers then return false end
-	local bounty = tonumber(info.Bounty) or 0
-	return bounty >= HopMinBounty and bounty <= HopMaxBounty
-end
-
-local function MatchServerRelaxed(info)
-	return MatchRegion(info)
-end
-
-local function CollectMatches(servers, predicate)
-	local matches = {}
-	if type(servers) ~= "table" then return matches end
-	for job, info in pairs(servers) do
-		if job ~= game.JobId and predicate(info) then
-			table.insert(matches, { Job = job, Region = info.Region, Count = info.Count, Bounty = info.Bounty })
-		end
-	end
-	return matches
-end
-
-local function PickServer(servers)
-	local matches = CollectMatches(servers, MatchServer)
-	if #matches > 0 then
-		return matches[math.random(1, #matches)], false
-	end
-	local relaxed = CollectMatches(servers, MatchServerRelaxed)
-	if #relaxed > 0 then
-		return relaxed[math.random(1, #relaxed)], true
-	end
-	return nil, false
-end
-
-local HopPhase = "idle"
-local HopPrepStartY = nil
-
-function HopActive()
-	return HopPhase ~= "idle"
-end
-
-local HopAscendThread = nil
-local function StartHopAscend()
-	if HopAscendThread then return end
-	if not HopPrepStartY then
-		local hrp0 = GetHRP(LocalPlayer)
-		HopPrepStartY = hrp0 and hrp0.Position.Y or 0
-	end
-	HopAscendThread = task.spawn(function()
-		while HopActive() do
-			local hrp = GetHRP(LocalPlayer)
-			if hrp then
-				if hrp.Position.Y - HopPrepStartY < 1500 then
-					SafeCall(FleeUpLogic)
-				else
-					FlyStop()
-				end
+	local function beginMatch()
+		HopState.Phase = "matching"
+		task.spawn(function()
+			local target = pickServer(getServers())
+			if not target then HopState.CacheList = nil; target = pickServer(getServers()) end
+			if not HopActive() then return end
+			if not target then task.wait(3); HopState.Phase = "idle"; HopState.CooldownUntil = tick() + 5; return end
+			if IsBountyAtRisk() then HopState.Phase = "preparing"; HopState.Interrupted = true; return end
+			local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
+			if browser then
+				if not HopActive() or IsBountyAtRisk() or (Bounty.Target and not Stay.Armed) then return end
+				HUD.QueueAutoReExecute()
+				pcall(function() browser:InvokeServer("teleport", target.Job) end)
 			end
-			task.wait(0.1)
-		end
-		FlyStop()
-		ClearFlightComponents()
-		local char = LocalPlayer.Character
-		if char then SetCharNoclip(char, false) end
-		HopPrepStartY = nil
-		HopAscendThread = nil
-	end)
-end
+			task.wait(5)
+			HopState.Phase = "idle"
+		end)
+	end
 
-local HopInterruptedByDanger = false
-local HOP_LANDING_GRACE = 5
-local HOP_DELAY = 5
-local HopCooldownUntil = 0
-local HopWaitUntil = 0
+	function DoServerHop()
+		if HopActive() then return end
+		HopState.Phase, HopState.PrepStartY = "preparing", nil
+		ResetTarget(); startAscend()
+		if IsBountyAtRisk() then HopState.Interrupted = true; return end
+		HopState.Phase, HopState.WaitUntil = "waiting", tick() + 5
+	end
 
-local function BeginHopMatch()
-	HopPhase = "matching"
 	task.spawn(function()
-		local servers = GetServerList()
-		local target = PickServer(servers)
-		if not target then
-			ServerHopCache.List = nil
-			servers = GetServerList()
-			target = PickServer(servers)
-		end
-
-		if not HopActive() then return end
-
-		if not target then
-			task.wait(3)
-			HopPhase = "idle"
-			HopCooldownUntil = tick() + HOP_LANDING_GRACE
-			return
-		end
-
-		if IsBountyAtRisk() then
-			HopPhase = "preparing"
-			HopInterruptedByDanger = true
-			return
-		end
-
-		local browser = ReplicatedStorage:FindFirstChild("__ServerBrowser")
-		if browser then
-			if not HopActive() or IsBountyAtRisk() or (CurrentTarget and not Stay.Armed) then
-				return
+		while true do
+			task.wait(0.2)
+			if HopState.Phase == "waiting" then
+				if IsBountyAtRisk() then HopState.Phase, HopState.Interrupted = "preparing", true
+				elseif tick() >= HopState.WaitUntil then beginMatch() end
+			elseif HopState.Phase == "matching" and IsBountyAtRisk() then
+				HopState.Phase, HopState.Interrupted = "preparing", true
+			elseif HopState.Phase == "preparing" and not IsBountyAtRisk() then
+				HopState.Interrupted = false
+				if Bounty.Target and not Stay.Armed then HopState.Phase = "idle"
+				elseif Settings.AutoBounty then HopState.Phase, HopState.WaitUntil = "waiting", tick() + 5
+				else HopState.Phase = "idle" end
 			end
-			HUD.QueueAutoReExecute()
-			pcall(function() browser:InvokeServer("teleport", target.Job) end)
 		end
-		task.wait(5)
-		HopPhase = "idle"
 	end)
-end
-
-local function DoServerHop()
-	if HopActive() then return end
-
-	HopPhase = "preparing"
-	HopPrepStartY = nil
-	ResetTarget()
-	StartHopAscend()
-
-	if IsBountyAtRisk() then
-		HopInterruptedByDanger = true
-		return
-	end
-
-	HopPhase = "waiting"
-	HopWaitUntil = tick() + HOP_DELAY
-end
-
-task.spawn(function()
-	while true do
-		task.wait(0.2)
-		if HopPhase == "waiting" then
-			if IsBountyAtRisk() then
-				HopPhase = "preparing"
-				HopInterruptedByDanger = true
-			elseif tick() >= HopWaitUntil then
-				BeginHopMatch()
-			end
-		elseif HopPhase == "matching" and IsBountyAtRisk() then
-			HopPhase = "preparing"
-			HopInterruptedByDanger = true
-		elseif HopPhase == "preparing" and not IsBountyAtRisk() then
-			HopInterruptedByDanger = false
-			if CurrentTarget and not Stay.Armed then
-				HopPhase = "idle"
-			elseif Settings.AutoBounty then
-				HopPhase = "waiting"
-				HopWaitUntil = tick() + HOP_DELAY
-			else
-				HopPhase = "idle"
-			end
-		end
-	end
-end)
-
-do
-	local function ArmForcedHop()
-		Stay.Armed = true
-		if CurrentTarget then ResetTarget() end
-	end
 
 	task.spawn(function()
 		while true do
 			task.wait(0.5)
 			if Stay:Reached() then
-				if not Stay.Armed then ArmForcedHop() end
-				if not HopActive() and tick() >= HopCooldownUntil then
-					DoServerHop()
-				end
+				if not Stay.Armed then Stay.Armed = true; if Bounty.Target then ResetTarget() end end
+				if not HopActive() and tick() >= HopState.CooldownUntil then DoServerHop() end
 			elseif Stay.Armed then
 				Stay.Armed = false
 			end
 		end
 	end)
-end
 
-do
-	local DEATH_HOP_LIMIT = 2
-	local DeathCount = 0
-	local DeathBound = nil
-
-	local function OnDeath()
-		if HopActive() then return end
-		DeathCount += 1
-		if DeathCount < DEATH_HOP_LIMIT then return end
-		DeathCount = 0
-		SafeCall(DoServerHop)
-	end
-
-	local function BindDeathHop()
-		local hum = GetHumanoid(LocalPlayer)
-		if not hum or hum == DeathBound then return end
-		DeathBound = hum
-		hum.Died:Connect(OnDeath)
-	end
-
-	BindDeathHop()
-
-	LocalPlayer.CharacterAdded:Connect(function()
-		DeathBound = nil
-		task.wait(0.2)
-		BindDeathHop()
-	end)
-
-	task.spawn(function()
-		while true do
-			task.wait(0.5)
-			if GetHumanoid(LocalPlayer) ~= DeathBound then BindDeathHop() end
-		end
-	end)
-end
-
-task.spawn(function()
-	while true do
-		task.wait(1)
-		if Settings.AutoEnablePVP then
-			pcall(function() CommF:InvokeServer("EnablePvp") end)
-		end
-	end
-end)
-
-task.spawn(function()
-	while true do
-		task.wait(2)
-		if Settings.AutoHaki then
-			local char = LocalPlayer.Character
-			if char and not char:FindFirstChild("HasBuso") then
-				pcall(function() CommF:InvokeServer("Buso") end)
-			end
-		end
-	end
-end)
-
-local function StartAutoKenLoop()
-	local KEN_PRESS_GAP = 1.2
-	local KEN_VERIFY = 1.0
-	local KEN_FAIL_BACKOFF = 20
-	local KEN_MAX_FAILS = 3
-	local KEN_DISABLE_LOCK = 5.5
-
-	local function KenChar()
-		local char = LocalPlayer.Character
-		if not char or not char.Parent then
-			return nil
-		end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then
-			return nil
-		end
-		return char
-	end
-
-	local function KenOn()
-		local active = LocalPlayer:GetAttribute("KenActive")
-		if active ~= nil then return active == true end
-		local blur = game:GetService("Lighting"):FindFirstChild("Blur")
-		return (blur and blur.Enabled) and true or false
-	end
-
-	local function KenPressKey()
-		local code = Enum.KeyCode.E
-		VirtualInputManager:SendKeyEvent(true, code, false, game)
-		task.wait(0.1)
-		VirtualInputManager:SendKeyEvent(false, code, false, game)
-	end
-
-	local KenNextAt, KenFailCount, KenPendingAt, KenLockUntil = 0, 0, 0, 0
-	local KenDisableBound = false
-	local KenStatus = nil
-
-	local function BindKenDisable()
-		if KenDisableBound then return end
-		local remotes = ReplicatedStorage:FindFirstChild("Remotes")
-		local disable = remotes and remotes:FindFirstChild("DisableKen")
-		if not disable then return end
-		KenDisableBound = true
-		pcall(function()
-			disable.OnClientEvent:Connect(function()
-				KenLockUntil = os.clock() + KEN_DISABLE_LOCK
-			end)
-		end)
-	end
-
-	local function KenStep()
-		if not Settings.AutoKen then
-			KenNextAt, KenFailCount, KenPendingAt = 0, 0, 0
-			KenStatus = "off"
-			return KenStatus
-		end
-
-		BindKenDisable()
-		local char = KenChar()
-		local now = os.clock()
-
-		if not char then
-			KenNextAt, KenFailCount, KenPendingAt = 0, 0, 0
-			KenStatus = "no_char"
-		elseif KenOn() then
-			KenNextAt, KenFailCount, KenPendingAt = 0, 0, 0
-			KenStatus = "on"
-		elseif char:FindFirstChild("KenDisabled") then
-			KenNextAt, KenFailCount, KenPendingAt = 0, 0, 0
-			KenStatus = "blocked"
-		elseif now < KenLockUntil then
-			KenStatus = "locked"
-		elseif now >= KenNextAt then
-			if KenPendingAt > 0 and now - KenPendingAt >= KEN_VERIFY then
-				KenFailCount = KenFailCount + 1
-			end
-			KenPendingAt = 0
-			if KenFailCount >= KEN_MAX_FAILS then
-				KenStatus = "fail"
-				KenFailCount = 0
-				KenNextAt = now + KEN_FAIL_BACKOFF
-			else
-				KenStatus = "trying"
-				KenPressKey()
-				KenPendingAt = os.clock()
-				KenNextAt = os.clock() + KEN_PRESS_GAP
-			end
-		else
-			KenStatus = "wait"
-		end
-		return KenStatus
-	end
-
-	task.spawn(function()
-		while true do
-			task.wait(0.5)
-			pcall(KenStep)
-		end
-	end)
-end
-
-StartAutoKenLoop()
-
-task.spawn(function()
-	while true do
-		task.wait(2)
-		local team = LocalPlayer.Team
-		if not team or team.Name ~= Settings.SelectTeam then
-			ApplyTeam(Settings.SelectTeam)
-		end
-	end
-end)
-
-local function StartV3Loop()
-	local AUTO_V3_RANGE = 150
-	local AUTO_V3_COOLDOWN = 1.5
-
-	local function ConsiderEnemy(hrp, myPos, best, myHRP)
-		if not hrp or hrp == myHRP then return best end
-		local dist = (hrp.Position - myPos).Magnitude
-		if not best or dist < best then return dist end
-		return best
-	end
-
-	local function GetNearestEnemyDistance(limit)
-		local myHRP = GetHRP(LocalPlayer)
-		if not myHRP then return nil end
-		local myPos = myHRP.Position
-		local best = nil
-		if CurrentTarget and CurrentTarget ~= LocalPlayer then
-			best = ConsiderEnemy(GetHRP(CurrentTarget), myPos, best, myHRP)
-		end
-		if not best or not limit or best > limit then
-			for _, plr in ipairs(Players:GetPlayers()) do
-				if plr ~= LocalPlayer then
-					local hum = GetHumanoid(plr)
-					if hum and hum.Health > 0 then
-						best = ConsiderEnemy(GetHRP(plr), myPos, best, myHRP)
-					end
-				end
-			end
-		end
-		if best and limit and best <= limit then return best end
-		local enemies = Workspace:FindFirstChild("Enemies")
-		if enemies then
-			for _, model in ipairs(enemies:GetChildren()) do
-				local hum = model:FindFirstChildOfClass("Humanoid")
-				if hum and hum.Health > 0 then
-					best = ConsiderEnemy(model:FindFirstChild("HumanoidRootPart"), myPos, best, myHRP)
-					if best and limit and best <= limit then break end
-				end
-			end
-		end
-		return best
-	end
-
-	local function V3Ready()
-		local char = LocalPlayer.Character
-		if not char then return false end
-		local hum = char:FindFirstChildOfClass("Humanoid")
-		if not hum or hum.Health <= 0 then return false end
-		local transformed = char:FindFirstChild("RaceTransformed")
-		if transformed and transformed.Value then return false end
-		return true
-	end
-
-	local function V3Wanted()
-		local char = LocalPlayer.Character
-		if char and char:GetAttribute("InCombat") == true then return true end
-		local myHRP = GetHRP(LocalPlayer)
-		if myHRP and CurrentTarget and CurrentTarget ~= LocalPlayer then
-			local targetHRP = GetHRP(CurrentTarget)
-			if targetHRP and (targetHRP.Position - myHRP.Position).Magnitude <= AUTO_V3_RANGE then
-				return true
-			end
-		end
-		local dist = GetNearestEnemyDistance(AUTO_V3_RANGE)
-		return dist ~= nil and dist <= AUTO_V3_RANGE
-	end
-
-	local V3NextAt = 0
-
-	local function V3Step()
-		if not Settings.AutoV3 then return "off" end
-		if not GetHRP(LocalPlayer) then return "no_char" end
-		if not V3Ready() then return "busy" end
-		if tick() < V3NextAt then return "wait" end
-		if not V3Wanted() then return "no_enemy" end
-		pcall(function() CommE:FireServer("ActivateAbility") end)
-		V3NextAt = tick() + AUTO_V3_COOLDOWN
-		return "fired"
-	end
-
-	task.spawn(function()
-		while not GetHRP(LocalPlayer) do
-			task.wait(0.5)
-		end
-		while true do
-			task.wait(0.5)
-			pcall(V3Step)
-		end
-	end)
-end
-
-StartV3Loop()
-
-local function GetAwakeningRemote()
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	local awakening = backpack and backpack:FindFirstChild("Awakening")
-	if awakening and awakening:FindFirstChild("RemoteFunction") then
-		return awakening.RemoteFunction
-	end
-	local char = LocalPlayer.Character
-	local charAwakening = char and char:FindFirstChild("Awakening")
-	if charAwakening and charAwakening:FindFirstChild("RemoteFunction") then
-		return charAwakening.RemoteFunction
-	end
-	return nil
-end
-
-task.spawn(function()
-	while true do
-		task.wait(0.5)
-		local char = LocalPlayer.Character
-		local energy = char and char:FindFirstChild("RaceEnergy")
-		local transformed = char and char:FindFirstChild("RaceTransformed")
-		if energy and transformed and energy.Value >= 1 and not transformed.Value then
-			local remote = GetAwakeningRemote()
-			if remote then
-				pcall(function() remote:InvokeServer(true) end)
-			end
-		end
-		task.wait(1)
-	end
-end)
-
-local function SoruTo(targetPosition)
-	local char = LocalPlayer.Character
-	local hrp = char and char:FindFirstChild("HumanoidRootPart")
-	local hum = char and char:FindFirstChild("Humanoid")
-	if not hrp or not hum or hum.Health <= 0 then return false end
-	local startCFrame = hrp.CFrame
-	local finalCFrame = RJR:SafeGoal((startCFrame - startCFrame.Position) + targetPosition + Vector3.new(0, hrp.Size.Y * 1.5, 0), false)
-	pcall(function()
-		CommE:FireServer("Soru", startCFrame, finalCFrame, workspace:GetServerTimeNow(), math.random(1, 999999999))
-	end)
-	return true
-end
-
-local function SoruToTarget()
-	if tick() - SoruLastTime < 10 then return end
-	local targetRoot = CurrentTargetRoot
-	local myRoot = GetHRP(LocalPlayer)
-	if not targetRoot or not targetRoot.Parent or not myRoot then return end
-	local distance = (targetRoot.Position - myRoot.Position).Magnitude
-	if distance > 900 then return end
-	local targetPos = (targetRoot.CFrame * CFrame.new(0, 0, 3)).Position
-	if SoruTo(targetPos) then
-		SoruLastTime = tick()
-	end
-end
-
-task.spawn(function()
-	while true do
-		task.wait(1)
-		if Settings.AutoSoru and Settings.AutoBounty then
-			SafeCall(SoruToTarget)
-		end
-	end
-end)
-
-do
-	local FLEE_ASCEND = 1500
-	local FLEE_PLAYER_RANGE = 1500
-
-	local FleeReturnPos = nil
-	local FleeStartY = nil
-
-	local function PlayersWithinRange(range)
-		local myHRP = GetHRP(LocalPlayer)
-		if not myHRP then return 0 end
-		local myPos = myHRP.Position
-		local count = 0
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer then
-				local hum = GetHumanoid(plr)
-				local hrp = GetHRP(plr)
-				if hum and hrp and hum.Health > 0
-					and (hrp.Position - myPos).Magnitude <= range then
-					count = count + 1
-				end
-			end
-		end
-		return count
-	end
-
-	local function ClearFleeState()
-		FleeActive = false
-		FleeReturnPos = nil
-		FleeStartY = nil
-	end
-
-	local function StopFleeFly()
-		FlyStop()
-		ClearFlightComponents()
-		local char = LocalPlayer.Character
-		if char then SetCharNoclip(char, false) end
-	end
-
-	task.spawn(function()
-		while true do
-			task.wait(0.1)
-			if not Settings.AutoFlee or not Settings.AutoBounty then
-				if FleeActive then StopFleeFly() end
-				ClearFleeState()
-				continue
-			end
+	do
+		local deathCount, deathBound = 0, nil
+		local function bindDeath()
 			local hum = GetHumanoid(LocalPlayer)
-			local hrp = GetHRP(LocalPlayer)
-			if not hum or hum.Health <= 0 then
-				if FleeActive then StopFleeFly() end
-				ClearFleeState()
-				continue
+			if not hum or hum == deathBound then return end
+			deathBound = hum
+			hum.Died:Connect(function()
+				if HopActive() then return end
+				deathCount += 1
+				if deathCount >= 2 then deathCount = 0; SafeCall(DoServerHop) end
+			end)
+		end
+		bindDeath()
+		LocalPlayer.CharacterAdded:Connect(function() deathBound = nil; task.wait(0.2); bindDeath() end)
+		task.spawn(function() while true do task.wait(0.5); if GetHumanoid(LocalPlayer) ~= deathBound then bindDeath() end end end)
+	end
+end
+
+-- Assists (PVP, Buso, Ken, V3, Awakening, Soru, Flee)
+do
+	local VIM = game:GetService("VirtualInputManager")
+	task.spawn(function() while true do task.wait(1); if Settings.AutoEnablePVP then pcall(function() CommF:InvokeServer("EnablePvp") end) end end end)
+	task.spawn(function() while true do task.wait(2); if Settings.AutoHaki and LocalPlayer.Character and not LocalPlayer.Character:FindFirstChild("HasBuso") then pcall(function() CommF:InvokeServer("Buso") end) end end end)
+	task.spawn(function() while true do task.wait(2); if not LocalPlayer.Team or LocalPlayer.Team.Name ~= Settings.SelectTeam then ApplyTeam(Settings.SelectTeam) end end end)
+
+	do
+		local nextAt, fails, pendingAt, lockUntil, bound = 0, 0, 0, 0, false
+		task.spawn(function()
+			while true do
+				task.wait(0.5)
+				pcall(function()
+					if not Settings.AutoKen then nextAt, fails, pendingAt = 0, 0, 0; return end
+					if not bound then
+						local rem = ReplicatedStorage:FindFirstChild("Remotes")
+						local dis = rem and rem:FindFirstChild("DisableKen")
+						if dis then bound = true; dis.OnClientEvent:Connect(function() lockUntil = os.clock() + 5.5 end) end
+					end
+					local char = LocalPlayer.Character
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					local now = os.clock()
+					if not char or not hum or hum.Health <= 0 then nextAt, fails, pendingAt = 0, 0, 0; return end
+					local blur = game:GetService("Lighting"):FindFirstChild("Blur")
+					local isOn = LocalPlayer:GetAttribute("KenActive") == true or (blur and blur.Enabled == true)
+					if isOn or char:FindFirstChild("KenDisabled") then nextAt, fails, pendingAt = 0, 0, 0; return end
+					if now < lockUntil or now < nextAt then return end
+					if pendingAt > 0 and now - pendingAt >= 1.0 then fails += 1 end
+					pendingAt = 0
+					if fails >= 3 then fails = 0; nextAt = now + 20; return end
+					VIM:SendKeyEvent(true, Enum.KeyCode.E, false, game)
+					task.wait(0.1)
+					VIM:SendKeyEvent(false, Enum.KeyCode.E, false, game)
+					pendingAt, nextAt = os.clock(), os.clock() + 1.2
+				end)
 			end
-			if not hrp then continue end
+		end)
+	end
 
-			local hpPercent = (hum.Health / hum.MaxHealth) * 100
-			if hpPercent <= Settings.AutoFleeHP then
-				if not FleeActive then
-					FleeActive = true
-					FleeReturnPos = hrp.CFrame
-					FleeStartY = hrp.Position.Y
-					StopTween()
-				end
-				local climbed = hrp.Position.Y - (FleeStartY or hrp.Position.Y)
-				if climbed < FLEE_ASCEND or PlayersWithinRange(FLEE_PLAYER_RANGE) > 0 then
-					SafeCall(FleeUpLogic)
-				else
-					FlyStop()
-				end
-			elseif FleeActive then
-				StopFleeFly()
-				local returnPos = FleeReturnPos
-				ClearFleeState()
-				if returnPos then
-					MoveTo(returnPos, RJR:Speed())
-				end
+	do
+		local v3Next = 0
+		task.spawn(function()
+			while not GetHRP(LocalPlayer) do task.wait(0.5) end
+			while true do
+				task.wait(0.5)
+				pcall(function()
+					if not Settings.AutoV3 or tick() < v3Next then return end
+					local char, myHRP = LocalPlayer.Character, GetHRP(LocalPlayer)
+					local hum = char and char:FindFirstChildOfClass("Humanoid")
+					if not char or not myHRP or not hum or hum.Health <= 0 then return end
+					local tr = char:FindFirstChild("RaceTransformed")
+					if tr and tr.Value then return end
+					local wanted = (char:GetAttribute("InCombat") == true)
+					if not wanted then
+						for _, plr in ipairs(Players:GetPlayers()) do
+							if plr ~= LocalPlayer then
+								local h, r = GetHumanoid(plr), GetHRP(plr)
+								if h and r and h.Health > 0 and (r.Position - myHRP.Position).Magnitude <= 150 then wanted = true; break end
+							end
+						end
+					end
+					if wanted then CommE:FireServer("ActivateAbility"); v3Next = tick() + 1.5 end
+				end)
 			end
-		end
-	end)
-end
-
-local function GetSkillUI()
-	local pg = LocalPlayer:FindFirstChild("PlayerGui")
-	local main = pg and pg:FindFirstChild("Main")
-	return main and main:FindFirstChild("Skills")
-end
-
-local function SkillList(weaponTip)
-	if Settings.V4Only[weaponTip] then
-		local char = LocalPlayer.Character
-		local v4 = char and char:FindFirstChild("RaceTransformed")
-		if not v4 or v4.Value ~= true then return {} end
+		end)
 	end
-	if weaponTip == "Melee" then return Settings.MeleeSkills or {} end
-	if weaponTip == "Sword" then return Settings.SwordSkills or {} end
-	if weaponTip == "Blox Fruit" then return Settings.FruitSkills or {} end
-	if weaponTip == "Gun" then return Settings.GunSkills or {} end
-	return {}
-end
 
-local DEFAULT_SKILL_HOLD = 0.1
-
-local function HoldTime(weaponTip, key)
-	local holds = Settings.Hold[weaponTip]
-	if holds and tonumber(holds[key]) then
-		return holds[key]
-	end
-	return DEFAULT_SKILL_HOLD
-end
-
-local function SkillFrameReady(frame)
-	local title = frame:FindFirstChild("Title")
-	local cd = frame:FindFirstChild("Cooldown")
-	if not title or not cd then return false end
-	local white = title.TextColor3 == Color3.new(1, 1, 1)
-	local empty = cd.Size == UDim2.new(0, 0, 1, -1) or cd.Size == UDim2.new(1, 0, 1, -1)
-	return white and empty
-end
-
-local function FindSkillHolder(ui, tool)
-	local holder = ui:FindFirstChild(tool.Name)
-	if holder then return holder end
-	local char = LocalPlayer.Character
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	local loose = nil
-	for _, child in ipairs(ui:GetChildren()) do
-		local name = child.Name
-		local item = (char and char:FindFirstChild(name))
-			or (backpack and backpack:FindFirstChild(name))
-		if item and item:IsA("Tool") and item.ToolTip == tool.ToolTip then
-			return child
-		end
-		if not loose and #name >= 4
-			and (string.find(tool.Name, name, 1, true) or string.find(name, tool.Name, 1, true)) then
-			loose = child
-		end
-	end
-	return loose
-end
-
-local TransformGuard = { Gap = 12, Last = {} }
-
-local function CollectReadySkills(weaponTip, tool)
-	if not tool then return nil end
-	local ui = GetSkillUI()
-	if not ui then return nil end
-	local holder = FindSkillHolder(ui, tool)
-	if not holder then return "prep" end
-	local ready = {}
-	local now = tick()
-	for _, key in ipairs(SkillList(weaponTip)) do
-		local frame = holder:FindFirstChild(key)
-		if frame and frame:IsA("Frame") then
-			local title = frame:FindFirstChild("Title")
-			local titleText = title and title.Text
-			local isTransform = (type(titleText) == "string" and string.find(titleText, "Transformation"))
-				or string.find(frame.Name, "Transformation")
-			local gapOk = true
-			if isTransform then
-				local lastAt = TransformGuard.Last[weaponTip .. key]
-				gapOk = lastAt == nil or (now - lastAt) >= TransformGuard.Gap
-			end
-			if gapOk and SkillFrameReady(frame) then
-				if isTransform then TransformGuard.Last[weaponTip .. key] = now end
-				table.insert(ready, key)
-			end
-		end
-	end
-	return ready
-end
-
-local function SendSkillKey(key, hold)
-	local code = Enum.KeyCode[string.upper(key)]
-	if not code then return false end
-	VirtualInputManager:SendKeyEvent(true, code, false, game)
-	task.wait(math.clamp(tonumber(hold) or DEFAULT_SKILL_HOLD, 0.1, 1))
-	VirtualInputManager:SendKeyEvent(false, code, false, game)
-	return true
-end
-
-local SkillCastToken = 0
-local LastSkillCastTime = 0
-
-local function CastSkill(weaponTip, key, tool)
-	if not Settings.AutoBounty or not table.find(SkillList(weaponTip), key) then return false end
-	local root = CurrentTargetRoot
-	if not root or not root.Parent then return false end
-	local hold = HoldTime(weaponTip, key)
-	SkillCastToken += 1
-	local token = SkillCastToken
-	LastSkillCastTime = tick()
-	LockWeapon("skill", hold + 0.12)
-	Aim.Part = root
-	Aim.Pos = root.CFrame
-	InstallAimHooks()
-	local ok = SendSkillKey(key, hold)
-	task.delay(0.35, function()
-		if SkillCastToken == token then
-			Aim.Pos = nil
-			Aim.Part = nil
-		end
-	end)
-	return ok
-end
-
-local SkillRotation = { Order = { "Melee", "Sword", "Blox Fruit", "Gun" }, Index = 0 }
-
-local function NextSkillTip()
-	for _ = 1, #SkillRotation.Order do
-		SkillRotation.Index = SkillRotation.Index % #SkillRotation.Order + 1
-		local tip = SkillRotation.Order[SkillRotation.Index]
-		if #SkillList(tip) > 0 and FindWeaponTool(tip) then
-			return tip
-		end
-	end
-	return nil
-end
-
-local function AutoSkillStep()
-	local root = CurrentTargetRoot
-	local myRoot = GetHRP(LocalPlayer)
-	if not root or not root.Parent or not myRoot then return end
-	if (root.Position - myRoot.Position).Magnitude > 120 then return end
-
-	local targetPlayer = CurrentTarget
-	local weaponTip = NextSkillTip()
-	if not weaponTip then return end
-	local tool = FindWeaponTool(weaponTip)
-	if not tool then return end
-
-	LockWeapon("skill-prep", 0.4)
-	if not EquipTool(tool) then return end
-
-	local ready = CollectReadySkills(weaponTip, tool)
-	local tries = 0
-	while ready == "prep" and tries < 4 do
-		task.wait(0.05)
-		ready = CollectReadySkills(weaponTip, tool)
-		tries += 1
-	end
-	if ready == "prep" or not ready or #ready == 0 then return end
-
-	for _, key in ipairs(ready) do
-		if not Settings.AutoBounty or CurrentTarget ~= targetPlayer
-			or not CurrentTargetRoot or not CurrentTargetRoot.Parent then return end
-		CastSkill(weaponTip, key, tool)
-	end
-end
-
-local function StartSkillLoop()
-	if SkillLoopThread then return end
-	SkillLoopThread = task.spawn(function()
+	task.spawn(function()
 		while true do
-			if Settings.AutoBounty then
-				SafeCall(AutoSkillStep)
-			end
-			task.wait(0.1)
-		end
-	end)
-end
-
-task.spawn(function()
-	while true do
-		task.wait(0.5)
-		if Settings.AutoBounty and not IsWeaponLocked()
-			and (tick() - LastSkillCastTime) > 1.5 then
+			task.wait(1.5)
 			local char = LocalPlayer.Character
-			if char then
-				local equipped = char:FindFirstChildOfClass("Tool")
-				if not equipped or equipped.ToolTip ~= Settings.HoldWeapon then
-					local tool = FindWeaponTool(Settings.HoldWeapon)
-					if tool then
-						SafeCall(EquipTool, tool)
+			local energy, tr = char and char:FindFirstChild("RaceEnergy"), char and char:FindFirstChild("RaceTransformed")
+			if energy and tr and energy.Value >= 1 and not tr.Value then
+				local awk = (LocalPlayer:FindFirstChild("Backpack") and LocalPlayer.Backpack:FindFirstChild("Awakening")) or (char and char:FindFirstChild("Awakening"))
+				if awk and awk:FindFirstChild("RemoteFunction") then pcall(function() awk.RemoteFunction:InvokeServer(true) end) end
+			end
+		end
+	end)
+
+	task.spawn(function()
+		while true do
+			task.wait(1)
+			if Settings.AutoSoru and Settings.AutoBounty and (tick() - Bounty.SoruLastAt) >= 10 then
+				SafeCall(function()
+					local char, hrp, hum = LocalPlayer.Character, GetHRP(LocalPlayer), GetHumanoid(LocalPlayer)
+					local tRoot = Bounty.TargetRoot
+					if not char or not hrp or not hum or hum.Health <= 0 or not tRoot or not tRoot.Parent then return end
+					if (tRoot.Position - hrp.Position).Magnitude > 900 then return end
+					local pos = (tRoot.CFrame * CFrame.new(0, 0, 3)).Position
+					local startCF = hrp.CFrame
+					local finalCF = RJR:SafeGoal((startCF - startCF.Position) + pos + Vector3.new(0, hrp.Size.Y * 1.5, 0), false)
+					CommE:FireServer("Soru", startCF, finalCF, workspace:GetServerTimeNow(), math.random(1, 999999999))
+					Bounty.SoruLastAt = tick()
+				end)
+			end
+		end
+	end)
+
+	do
+		local retCF, startY = nil, nil
+		task.spawn(function()
+			while true do
+				task.wait(0.1)
+				if not Settings.AutoFlee or not Settings.AutoBounty then
+					if Bounty.FleeActive then Flight:Stop(); Flight:Clear(); if LocalPlayer.Character then Flight.SetCharNoclip(LocalPlayer.Character, false) end end
+					Bounty.FleeActive, retCF, startY = false, nil, nil; continue
+				end
+				local hum, hrp = GetHumanoid(LocalPlayer), GetHRP(LocalPlayer)
+				if not hum or hum.Health <= 0 then
+					if Bounty.FleeActive then Flight:Stop(); Flight:Clear(); if LocalPlayer.Character then Flight.SetCharNoclip(LocalPlayer.Character, false) end end
+					Bounty.FleeActive, retCF, startY = false, nil, nil; continue
+				end
+				if not hrp then continue end
+				if (hum.Health / hum.MaxHealth) * 100 <= Settings.AutoFleeHP then
+					if not Bounty.FleeActive then Bounty.FleeActive, retCF, startY = true, hrp.CFrame, hrp.Position.Y; StopTween() end
+					local near = false
+					for _, plr in ipairs(Players:GetPlayers()) do
+						if plr ~= LocalPlayer then
+							local h, r = GetHumanoid(plr), GetHRP(plr)
+							if h and r and h.Health > 0 and (r.Position - hrp.Position).Magnitude <= 1500 then near = true; break end
+						end
+					end
+					if (hrp.Position.Y - (startY or hrp.Position.Y)) < 1500 or near then SafeCall(FleeUpLogic) else Flight:Stop() end
+				elseif Bounty.FleeActive then
+					Flight:Stop(); Flight:Clear()
+					if LocalPlayer.Character then Flight.SetCharNoclip(LocalPlayer.Character, false) end
+					local rPos = retCF; Bounty.FleeActive, retCF, startY = false, nil, nil
+					if rPos then MoveTo(rPos, RJR:Speed()) end
+				end
+			end
+		end)
+	end
+end
+
+-- Skills, FastAttack, KillAura, FruitM1, Dragonstorm
+local DEFAULT_SKILL_HOLD = 0.1
+local AttackState = { FoundRemote = nil, FoundRemoteId = nil, AttackRemote = nil, HitRemote = nil, Seed = nil }
+do
+	local VIM = game:GetService("VirtualInputManager")
+	local guard = { Gap = 12, Last = {} }
+	local rot = { Order = { "Melee", "Sword", "Blox Fruit", "Gun" }, Index = 0 }
+
+	local function skillList(tip)
+		if Settings.V4Only[tip] then
+			local tr = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("RaceTransformed")
+			if not tr or tr.Value ~= true then return {} end
+		end
+		if tip == "Melee" then return Settings.MeleeSkills or {}
+		elseif tip == "Sword" then return Settings.SwordSkills or {}
+		elseif tip == "Blox Fruit" then return Settings.FruitSkills or {}
+		elseif tip == "Gun" then return Settings.GunSkills or {} end
+		return {}
+	end
+
+	local function holderFor(tool)
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		local ui = pg and pg:FindFirstChild("Main") and pg.Main:FindFirstChild("Skills")
+		if not ui or not tool then return nil end
+		if ui:FindFirstChild(tool.Name) then return ui[tool.Name] end
+		local bp = LocalPlayer:FindFirstChild("Backpack")
+		for _, ch in ipairs(ui:GetChildren()) do
+			local item = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild(ch.Name)) or (bp and bp:FindFirstChild(ch.Name))
+			if item and item:IsA("Tool") and item.ToolTip == tool.ToolTip then return ch end
+			if #ch.Name >= 4 and (string.find(tool.Name, ch.Name, 1, true) or string.find(ch.Name, tool.Name, 1, true)) then return ch end
+		end
+		return nil
+	end
+
+	local function readyKeys(tip, tool)
+		local holder = holderFor(tool)
+		if not holder then return holder == nil and nil or "prep" end
+		local out, now = {}, tick()
+		for _, k in ipairs(skillList(tip)) do
+			local fr = holder:FindFirstChild(k)
+			if fr and fr:IsA("Frame") then
+				local title, cd = fr:FindFirstChild("Title"), fr:FindFirstChild("Cooldown")
+				if title and cd then
+					local isTrans = (type(title.Text) == "string" and string.find(title.Text, "Transformation")) or string.find(fr.Name, "Transformation")
+					local okGap = (not isTrans) or (guard.Last[tip .. k] == nil) or ((now - guard.Last[tip .. k]) >= guard.Gap)
+					local ready = okGap and title.TextColor3 == Color3.new(1, 1, 1) and (cd.Size == UDim2.new(0, 0, 1, -1) or cd.Size == UDim2.new(1, 0, 1, -1))
+					if ready then
+						if isTrans then guard.Last[tip .. k] = now end
+						out[#out + 1] = k
 					end
 				end
 			end
 		end
+		return out
 	end
-end)
 
-local AttackState = {
-	FoundRemote = nil,
-	FoundRemoteId = nil
-}
-
-task.spawn(function()
-	local folders = {
-		ReplicatedStorage:FindFirstChild("Util"),
-		ReplicatedStorage:FindFirstChild("Common"),
-		ReplicatedStorage:FindFirstChild("Remotes"),
-		ReplicatedStorage:FindFirstChild("Assets"),
-		ReplicatedStorage:FindFirstChild("FX")
-	}
-	local function checkChild(child)
-		if child:IsA("RemoteEvent") and child:GetAttribute("Id") then
-			AttackState.FoundRemoteId = child:GetAttribute("Id")
-			AttackState.FoundRemote = child
+	local function skillStep()
+		local root, myRoot = Bounty.TargetRoot, GetHRP(LocalPlayer)
+		if not root or not root.Parent or not myRoot or (root.Position - myRoot.Position).Magnitude > 120 then return end
+		local tip, targetPlr
+		for _ = 1, #rot.Order do
+			rot.Index = (rot.Index % #rot.Order) + 1
+			local cand = rot.Order[rot.Index]
+			if #skillList(cand) > 0 and FindWeaponTool(cand) then tip = cand; break end
+		end
+		if not tip then return end
+		local tool = FindWeaponTool(tip)
+		if not tool then return end
+		targetPlr = Bounty.Target
+		LockWeapon(0.4)
+		if not EquipTool(tool) then return end
+		local rdy, tries = readyKeys(tip, tool), 0
+		while rdy == "prep" and tries < 4 do task.wait(0.05); rdy = readyKeys(tip, tool); tries += 1 end
+		if type(rdy) ~= "table" or #rdy == 0 then return end
+		for _, k in ipairs(rdy) do
+			if not Settings.AutoBounty or Bounty.Target ~= targetPlr or not Bounty.TargetRoot or not Bounty.TargetRoot.Parent then return end
+			if not table.find(skillList(tip), k) then continue end
+			local hold = (Settings.Hold[tip] and tonumber(Settings.Hold[tip][k])) or DEFAULT_SKILL_HOLD
+			Bounty.SkillCastToken += 1
+			local tok = Bounty.SkillCastToken
+			Bounty.LastSkillCastAt = tick()
+			LockWeapon(hold + 0.12)
+			Aim.Part, Aim.Pos = root, root.CFrame
+			InstallAimHooks()
+			local kc = Enum.KeyCode[string.upper(k)]
+			if kc then
+				VIM:SendKeyEvent(true, kc, false, game)
+				task.wait(math.clamp(hold, 0.1, 1))
+				VIM:SendKeyEvent(false, kc, false, game)
+			end
+			task.delay(0.35, function() if Bounty.SkillCastToken == tok then Aim.Pos, Aim.Part = nil, nil end end)
 		end
 	end
-	for _, folder in ipairs(folders) do
-		if folder then
-			for _, child in ipairs(folder:GetChildren()) do checkChild(child) end
-			folder.ChildAdded:Connect(checkChild)
+
+	function StartSkillLoop()
+		if Bounty.SkillLoopThread then return end
+		Bounty.SkillLoopThread = task.spawn(function()
+			while true do
+				if Settings.AutoBounty then SafeCall(skillStep) end
+				task.wait(0.1)
+			end
+		end)
+	end
+
+	task.spawn(function()
+		while true do
+			task.wait(0.5)
+			if Settings.AutoBounty and not IsWeaponLocked() and (tick() - Bounty.LastSkillCastAt) > 1.5 and LocalPlayer.Character then
+				local eq = LocalPlayer.Character:FindFirstChildOfClass("Tool")
+				if not eq or eq.ToolTip ~= Settings.HoldWeapon then
+					local w = FindWeaponTool(Settings.HoldWeapon)
+					if w then SafeCall(EquipTool, w) end
+				end
+			end
 		end
-	end
-end)
-
-local M1_RANGE = 500
-
-local function AddAttackTarget(list, seen, model, myPos)
-	if not model or seen[model] then return end
-	local root = model:FindFirstChild("HumanoidRootPart")
-	local hum = model:FindFirstChildOfClass("Humanoid")
-	if not root or not hum or hum.Health <= 0 then return end
-	if (root.Position - myPos).Magnitude > M1_RANGE then return end
-	seen[model] = true
-	list[#list + 1] = { Model = model, Root = root, Head = model:FindFirstChild("Head") or root }
-end
-
-local function GetAttackTargets()
-	local myRoot = GetHRP(LocalPlayer)
-	if not myRoot then return {} end
-	local myPos = myRoot.Position
-	local myChar = LocalPlayer.Character
-	local targets, seen = {}, {}
-	if CurrentTargetRoot and CurrentTargetRoot.Parent then
-		AddAttackTarget(targets, seen, CurrentTarget and CurrentTarget.Character, myPos)
-	end
-	for _, model in ipairs((Workspace:FindFirstChild("Enemies") or Workspace):GetChildren()) do
-		if model ~= myChar then
-			AddAttackTarget(targets, seen, model, myPos)
-		end
-	end
-	for _, model in ipairs((Workspace:FindFirstChild("Characters") or Workspace):GetChildren()) do
-		if model ~= myChar then
-			AddAttackTarget(targets, seen, model, myPos)
-		end
-	end
-	return targets
-end
-
-local function PerformFastAttack()
-	local char = LocalPlayer.Character
-	if not char then return end
-	if not (char:FindFirstChildOfClass("Tool") or char:FindFirstChild("EquippedWeapon")) then return end
-	local targets = GetAttackTargets()
-	if #targets == 0 then return end
-	if not AttackState.AttackRemote then
-		AttackState.AttackRemote = Net:WaitForChild("RE/RegisterAttack")
-		AttackState.HitRemote = Net:WaitForChild("RE/RegisterHit")
-		AttackState.Seed = Net:FindFirstChild("seed")
-	end
-	local mainTarget = targets[1]
-	local hitList = {}
-	for _, target in ipairs(targets) do
-		table.insert(hitList, { target.Model, target.Root })
-	end
-	pcall(function()
-		AttackState.AttackRemote:FireServer(0)
-		AttackState.HitRemote:FireServer(mainTarget.Head, hitList)
 	end)
-	if AttackState.FoundRemote and AttackState.FoundRemoteId then
-		pcall(function()
-			local seedValue = AttackState.Seed and AttackState.Seed:InvokeServer() or 1
-			local encryptedId = bit32.bxor(AttackState.FoundRemoteId + 909090, seedValue * 2)
-			local rawName = "RE/RegisterHit"
-			local timestamp = math.floor(Workspace:GetServerTimeNow() / 10 % 10) + 1
-			local encryptedName = string.gsub(rawName, ".", function(c)
-				return string.char(bit32.bxor(string.byte(c), timestamp))
-			end)
-			AttackState.FoundRemote:FireServer(encryptedName, encryptedId, mainTarget.Head, hitList)
-		end)
-	end
-end
 
-task.spawn(function()
-	while true do
-		if not Settings.FastAttack then
-			task.wait(0.2)
-			continue
-		end
-		local startTime = tick()
-		SafeCall(PerformFastAttack)
-		local elapsed = tick() - startTime
-		task.wait(math.max(0.05 - elapsed, 0.001))
-	end
-end)
-
--- ============================================================================
---  KILL AURA LOOP
--- ============================================================================
-local KillAuraState = {
-	AttackRemote = nil,
-	HitRemote = nil,
-	Seed = nil,
-}
-
-local function GetKillAuraTargets()
-	local myRoot = GetHRP(LocalPlayer)
-	if not myRoot then return {} end
-	local myPos = myRoot.Position
-	local myChar = LocalPlayer.Character
-	local maxRange = tonumber(Settings.KillAuraRange) or 120
-	local targets, seen = {}, {}
-
-	local function pushModel(model, isPlayer)
-		if not model or model == myChar or seen[model] then return end
-		if isPlayer then
-			local plr = Players:GetPlayerFromCharacter(model)
-			if not plr or plr == LocalPlayer then return end
-			local ok = select(1, EvaluateTarget(plr))
-			if not ok then return end
-		end
-		local root = model:FindFirstChild("HumanoidRootPart")
-		local hum = model:FindFirstChildOfClass("Humanoid")
-		if not root or not hum or hum.Health <= 0 then return end
-		if (root.Position - myPos).Magnitude > maxRange then return end
-		seen[model] = true
-		targets[#targets + 1] = {
-			Model = model,
-			Root = root,
-			Head = model:FindFirstChild("Head") or root,
-		}
-	end
-
-	if CurrentTarget and CurrentTarget.Character then
-		pushModel(CurrentTarget.Character, true)
-	end
-
-	local chars = Workspace:FindFirstChild("Characters")
-	if chars then
-		for _, model in ipairs(chars:GetChildren()) do
-			pushModel(model, true)
-		end
-	end
-
-	local enemies = Workspace:FindFirstChild("Enemies")
-	if enemies then
-		for _, model in ipairs(enemies:GetChildren()) do
-			pushModel(model, false)
-		end
-	end
-
-	return targets
-end
-
-local function PerformKillAura()
-	if not Settings.KillAura then return end
-	local char = LocalPlayer.Character
-	if not char then return end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return end
-	if not (char:FindFirstChildOfClass("Tool") or char:FindFirstChild("EquippedWeapon")) then return end
-
-	local targets = GetKillAuraTargets()
-	if #targets == 0 then return end
-
-	if not KillAuraState.AttackRemote then
-		KillAuraState.AttackRemote = Net:FindFirstChild("RE/RegisterAttack")
-		KillAuraState.HitRemote = Net:FindFirstChild("RE/RegisterHit")
-		KillAuraState.Seed = Net:FindFirstChild("seed")
-	end
-
-	local mainTarget = targets[1]
-	local hitList = {}
-	for _, target in ipairs(targets) do
-		hitList[#hitList + 1] = { target.Model, target.Root }
-	end
-
-	if KillAuraState.AttackRemote and KillAuraState.HitRemote then
-		pcall(function()
-			KillAuraState.AttackRemote:FireServer(0)
-			KillAuraState.HitRemote:FireServer(mainTarget.Head, hitList)
-		end)
-	end
-
-	if AttackState.FoundRemote and AttackState.FoundRemoteId then
-		pcall(function()
-			local seedValue = KillAuraState.Seed and KillAuraState.Seed:InvokeServer() or 1
-			local encryptedId = bit32.bxor(AttackState.FoundRemoteId + 909090, seedValue * 2)
-			local rawName = "RE/RegisterHit"
-			local timestamp = math.floor(Workspace:GetServerTimeNow() / 10 % 10) + 1
-			local encryptedName = string.gsub(rawName, ".", function(c)
-				return string.char(bit32.bxor(string.byte(c), timestamp))
-			end)
-			AttackState.FoundRemote:FireServer(encryptedName, encryptedId, mainTarget.Head, hitList)
-		end)
-	end
-end
-
-task.spawn(function()
-	while true do
-		if not Settings.KillAura then
-			task.wait(0.2)
-			continue
-		end
-		local t0 = tick()
-		SafeCall(PerformKillAura)
-		local delaySec = math.clamp(tonumber(Settings.KillAuraDelay) or 0.06, 0.02, 1.0)
-		task.wait(math.max(delaySec - (tick() - t0), 0.001))
-	end
-end)
-
-local function GetPlayerFruit()
-	local char = LocalPlayer.Character
-	if char then
-		for _, tool in ipairs(char:GetChildren()) do
-			if tool:IsA("Tool") and tool.ToolTip == "Blox Fruit" then
-				return tool
+	task.spawn(function()
+		for _, folder in ipairs({ ReplicatedStorage:FindFirstChild("Util"), ReplicatedStorage:FindFirstChild("Common"), ReplicatedStorage:FindFirstChild("Remotes"), ReplicatedStorage:FindFirstChild("Assets"), ReplicatedStorage:FindFirstChild("FX") }) do
+			if folder then
+				for _, ch in ipairs(folder:GetChildren()) do
+					if ch:IsA("RemoteEvent") and ch:GetAttribute("Id") then AttackState.FoundRemoteId, AttackState.FoundRemote = ch:GetAttribute("Id"), ch end
+				end
+				folder.ChildAdded:Connect(function(ch)
+					if ch:IsA("RemoteEvent") and ch:GetAttribute("Id") then AttackState.FoundRemoteId, AttackState.FoundRemote = ch:GetAttribute("Id"), ch end
+				end)
 			end
 		end
-	end
-	local backpack = LocalPlayer:FindFirstChild("Backpack")
-	if backpack then
-		for _, tool in ipairs(backpack:GetChildren()) do
-			if tool:IsA("Tool") and tool.ToolTip == "Blox Fruit" then
-				return tool
-			end
-		end
-	end
-	return nil
-end
+	end)
 
-local function GetMaxCombo(tool)
-	if not tool then return 5 end
-	local n = tool.Name
-	if n == "T-Rex-T-Rex" then return 4 end
-	if n == "Blade-Blade" then return 2 end
-	if n == "Pain-Pain" then return 4 end
-	if n == "Control-Control" then return 4 end
-	if n == "Gas-Gas" then return 5 end
-	if n == "Dragon-Dragon" then
-		local char = LocalPlayer.Character
-		return (char and char:FindFirstChild("DragonHybrid")) and 5 or 3
-	end
-	return 5
-end
-
-task.spawn(function()
-	while true do
-		task.wait(0.1)
-		if not Settings.FruitM1 then continue end
-		local fruit = GetPlayerFruit()
-		local remote = fruit and fruit:FindFirstChild("LeftClickRemote")
-		if not remote then continue end
+	local function collectTargets(maxRange)
 		local myRoot = GetHRP(LocalPlayer)
-		if not myRoot then continue end
-		local myChar = LocalPlayer.Character
-		local function hit(model)
-			if not model or model == myChar then return end
-			local root = model:FindFirstChild("HumanoidRootPart")
-			local hum = model:FindFirstChildOfClass("Humanoid")
-			if not root or not hum or hum.Health <= 0 then return end
-			if (root.Position - myRoot.Position).Magnitude > M1_RANGE then return end
-			local dir = (root.Position - myRoot.Position).Unit
+		if not myRoot then return {} end
+		local myChar, out, seen = LocalPlayer.Character, {}, {}
+		local function add(m)
+			if not m or m == myChar or seen[m] then return end
+			local r, h = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid")
+			if r and h and h.Health > 0 and (r.Position - myRoot.Position).Magnitude <= maxRange then
+				seen[m] = true; out[#out + 1] = { Model = m, Root = r, Head = m:FindFirstChild("Head") or r }
+			end
+		end
+		if Bounty.TargetRoot and Bounty.TargetRoot.Parent then add(Bounty.Target and Bounty.Target.Character) end
+		for _, grp in ipairs({ Workspace:FindFirstChild("Enemies") or Workspace, Workspace:FindFirstChild("Characters") or Workspace }) do
+			for _, m in ipairs(grp:GetChildren()) do add(m) end
+		end
+		return out
+	end
+
+	local function fireHitBatch(targets)
+		if #targets == 0 then return end
+		if not AttackState.AttackRemote then
+			AttackState.AttackRemote = Net:WaitForChild("RE/RegisterAttack")
+			AttackState.HitRemote = Net:WaitForChild("RE/RegisterHit")
+			AttackState.Seed = Net:FindFirstChild("seed")
+		end
+		local mainT, hitList = targets[1], {}
+		for _, t in ipairs(targets) do hitList[#hitList + 1] = { t.Model, t.Root } end
+		pcall(function() AttackState.AttackRemote:FireServer(0); AttackState.HitRemote:FireServer(mainT.Head, hitList) end)
+		if AttackState.FoundRemote and AttackState.FoundRemoteId then
 			pcall(function()
-				remote:FireServer(Vector3.new(dir.X, dir.Y, dir.Z), 1, true)
+				local seedV = AttackState.Seed and AttackState.Seed:InvokeServer() or 1
+				local encId = bit32.bxor(AttackState.FoundRemoteId + 909090, seedV * 2)
+				local ts = math.floor(Workspace:GetServerTimeNow() / 10 % 10) + 1
+				local encName = string.gsub("RE/RegisterHit", ".", function(c) return string.char(bit32.bxor(string.byte(c), ts)) end)
+				AttackState.FoundRemote:FireServer(encName, encId, mainT.Head, hitList)
 			end)
 		end
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr ~= LocalPlayer then hit(plr.Character) end
-		end
-		local enemies = Workspace:FindFirstChild("Enemies")
-		if enemies then
-			for _, npc in ipairs(enemies:GetChildren()) do hit(npc) end
-		end
 	end
-end)
 
-task.spawn(function()
-	while true do
-		task.wait(0.1)
-		if not Settings.VoidFruitM1 then continue end
-		local fruit = GetPlayerFruit()
-		local remote = fruit and fruit:FindFirstChild("LeftClickRemote")
-		if not remote then continue end
-		local maxCombo = GetMaxCombo(fruit)
-		pcall(function()
-			remote:FireServer(Vector3.new(9e30, 9e30, 9e30), maxCombo, true)
-		end)
+	task.spawn(function()
+		while true do
+			if not Settings.FastAttack then task.wait(0.2); continue end
+			local t0 = tick()
+			if LocalPlayer.Character and (LocalPlayer.Character:FindFirstChildOfClass("Tool") or LocalPlayer.Character:FindFirstChild("EquippedWeapon")) then
+				SafeCall(fireHitBatch, collectTargets(500))
+			end
+			task.wait(math.max(0.05 - (tick() - t0), 0.001))
+		end
+	end)
+
+	task.spawn(function()
+		while true do
+			if not Settings.KillAura then task.wait(0.2); continue end
+			local t0 = tick()
+			if LocalPlayer.Character and (LocalPlayer.Character:FindFirstChildOfClass("Tool") or LocalPlayer.Character:FindFirstChild("EquippedWeapon")) then
+				SafeCall(fireHitBatch, collectTargets(tonumber(Settings.KillAuraRange) or 120))
+			end
+			task.wait(math.max((tonumber(Settings.KillAuraDelay) or 0.06) - (tick() - t0), 0.001))
+		end
+	end)
+
+	local function getFruit()
+		for _, c in ipairs({ LocalPlayer.Character, LocalPlayer:FindFirstChild("Backpack") }) do
+			if c then for _, t in ipairs(c:GetChildren()) do if t:IsA("Tool") and t.ToolTip == "Blox Fruit" then return t end end end
+		end
+		return nil
 	end
-end)
 
-local Dragon = {
-	Ready = false,
-	ShootFunc = nil,
-	Index = nil,
-	Limbs = {
-		"Head", "UpperTorso", "LowerTorso",
-		"LeftUpperArm", "RightUpperArm", "LeftLowerArm", "RightLowerArm",
-		"LeftUpperLeg", "RightUpperLeg", "LeftLowerLeg", "RightLowerLeg",
-		"HumanoidRootPart"
-	}
-}
-
-local function InitDragon()
-	if Dragon.Ready then return end
-	if type(debug) ~= "table" or type(debug.getupvalues) ~= "function" then return end
-	local ok = pcall(function()
-		local controller = require(ReplicatedStorage:WaitForChild("Controllers"):WaitForChild("CombatController"))
-		for _, value in ipairs(debug.getupvalues(controller.Attack)) do
-			if type(value) == "function" then
-				for i, upvalue in ipairs(debug.getupvalues(value)) do
-					if upvalue == 727595 then
-						Dragon.ShootFunc = value
-						Dragon.Index = { u25 = i - 3, u21 = i - 2, u24 = i - 1, u20 = i, u22 = i + 1, u23 = i + 2, u26 = i + 3 }
-						break
+	task.spawn(function()
+		while true do
+			task.wait(0.1)
+			local fruit = getFruit()
+			local rem = fruit and fruit:FindFirstChild("LeftClickRemote")
+			if not rem then continue end
+			if Settings.VoidFruitM1 then
+				local n, mc = fruit.Name, 5
+				if n == "Blade-Blade" then mc = 2
+				elseif n == "T-Rex-T-Rex" or n == "Pain-Pain" or n == "Control-Control" then mc = 4
+				elseif n == "Dragon-Dragon" then mc = (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("DragonHybrid")) and 5 or 3 end
+				pcall(function() rem:FireServer(Vector3.new(9e30, 9e30, 9e30), mc, true) end)
+			elseif Settings.FruitM1 then
+				local myRoot = GetHRP(LocalPlayer)
+				if myRoot then
+					local function hitM(m)
+						if not m or m == LocalPlayer.Character then return end
+						local r, h = m:FindFirstChild("HumanoidRootPart"), m:FindFirstChildOfClass("Humanoid")
+						if r and h and h.Health > 0 and (r.Position - myRoot.Position).Magnitude <= 500 then
+							local d = (r.Position - myRoot.Position).Unit
+							pcall(function() rem:FireServer(Vector3.new(d.X, d.Y, d.Z), 1, true) end)
+						end
 					end
+					for _, p in ipairs(Players:GetPlayers()) do if p ~= LocalPlayer then hitM(p.Character) end end
+					if Workspace:FindFirstChild("Enemies") then for _, npc in ipairs(Workspace.Enemies:GetChildren()) do hitM(npc) end end
 				end
-				if Dragon.ShootFunc then break end
 			end
 		end
 	end)
-	if ok and Dragon.ShootFunc then
-		Dragon.Ready = true
+
+	do
+		local shootFn, idx = nil, nil
+		local function initDragon()
+			if shootFn or type(debug) ~= "table" or type(debug.getupvalues) ~= "function" then return end
+			pcall(function()
+				local ctrl = require(ReplicatedStorage:WaitForChild("Controllers"):WaitForChild("CombatController"))
+				for _, v in ipairs(debug.getupvalues(ctrl.Attack)) do
+					if type(v) == "function" then
+						for i, uv in ipairs(debug.getupvalues(v)) do
+							if uv == 727595 then
+								shootFn, idx = v, { u25 = i - 3, u21 = i - 2, u24 = i - 1, u20 = i, u22 = i + 1, u23 = i + 2, u26 = i + 3 }
+								break
+							end
+						end
+						if shootFn then break end
+					end
+				end
+			end)
+		end
+		task.spawn(function()
+			while not shootFn do initDragon(); task.wait(1) end
+			while true do
+				task.wait()
+				if not Settings.Dragonstorm or IsWeaponLocked() then continue end
+				local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+				local tRoot, myRoot = Bounty.TargetRoot, GetHRP(LocalPlayer)
+				if not tool or tool.Name ~= "Dragonstorm" or not tRoot or not tRoot.Parent or not myRoot then continue end
+				if (tRoot.Position - myRoot.Position).Magnitude > 450 then continue end
+				local u20, u21, u22, u23 = debug.getupvalue(shootFn, idx.u20), debug.getupvalue(shootFn, idx.u21), debug.getupvalue(shootFn, idx.u22), debug.getupvalue(shootFn, idx.u23)
+				local u24, u25, u26 = debug.getupvalue(shootFn, idx.u24), debug.getupvalue(shootFn, idx.u25), debug.getupvalue(shootFn, idx.u26)
+				local u80 = (((u24 * u21 + u25 * u20) % u22) * u22 + (u25 * u21)) % u23
+				u24 = math.floor(u80 / u22); u25 = u80 - u24 * u22; u26 += 1
+				debug.setupvalue(shootFn, idx.u24, u24); debug.setupvalue(shootFn, idx.u25, u25); debug.setupvalue(shootFn, idx.u26, u26)
+				ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Validator2"):FireServer(math.floor(u80 / u23 * 16777215), u26)
+				Net:WaitForChild("RE/ShootGunEvent"):FireServer(tRoot.Position, { tRoot })
+			end
+		end)
 	end
 end
 
-local function FireDragonShot(pos, hit)
-	if not Dragon.ShootFunc or not Dragon.Index then return end
-	local idx = Dragon.Index
-	local u20 = debug.getupvalue(Dragon.ShootFunc, idx.u20)
-	local u21 = debug.getupvalue(Dragon.ShootFunc, idx.u21)
-	local u22 = debug.getupvalue(Dragon.ShootFunc, idx.u22)
-	local u23 = debug.getupvalue(Dragon.ShootFunc, idx.u23)
-	local u24 = debug.getupvalue(Dragon.ShootFunc, idx.u24)
-	local u25 = debug.getupvalue(Dragon.ShootFunc, idx.u25)
-	local u26 = debug.getupvalue(Dragon.ShootFunc, idx.u26)
-	local u79 = u25 * u21
-	local u80 = (u24 * u21 + u25 * u20) % u22
-	u80 = (u80 * u22 + u79) % u23
-	u24 = math.floor(u80 / u22)
-	u25 = u80 - u24 * u22
-	u26 += 1
-	debug.setupvalue(Dragon.ShootFunc, idx.u24, u24)
-	debug.setupvalue(Dragon.ShootFunc, idx.u25, u25)
-	debug.setupvalue(Dragon.ShootFunc, idx.u26, u26)
-	ReplicatedStorage:WaitForChild("Remotes"):WaitForChild("Validator2"):FireServer(math.floor(u80 / u23 * 16777215), u26)
-	Net:WaitForChild("RE/ShootGunEvent"):FireServer(pos, { hit })
-end
-
-task.spawn(function()
-	while not Dragon.Ready do
-		InitDragon()
-		task.wait(1)
-	end
-	while true do
-		task.wait()
-		if not Settings.Dragonstorm or IsWeaponLocked() then continue end
-		local char = LocalPlayer.Character
-		local tool = char and char:FindFirstChildOfClass("Tool")
-		if not tool or tool.Name ~= "Dragonstorm" then continue end
-		local targetRoot = CurrentTargetRoot
-		local myRoot = GetHRP(LocalPlayer)
-		if not targetRoot or not targetRoot.Parent or not myRoot then continue end
-		if (targetRoot.Position - myRoot.Position).Magnitude > 450 then continue end
-		FireDragonShot(targetRoot.Position, targetRoot)
-	end
-end)
-
+-- Main AutoBounty Loop, Respawn, AntiSit, Lava Sweep, ESP
 task.spawn(function()
 	while true do
 		task.wait(0.1)
-		local loopOk = pcall(function()
-			if not Settings.AutoBounty then
-				if CurrentTarget then ResetTarget() end
-				return
-			end
-
-			if Settings.GravityTP then
-				StopTween()
-			end
-
-			if not ChaseActive then StartChase() end
-
-			if CurrentTarget then
-				Stay:UpdateEngagement(CurrentTarget)
-				local valid = EvaluateTarget(CurrentTarget)
-				local gone = not CurrentTarget:IsDescendantOf(Players)
-				if valid and not gone then
-					TargetInvalidSince = nil
-					CurrentTargetRoot = CurrentTarget.Character
-						and CurrentTarget.Character:FindFirstChild("HumanoidRootPart")
+		local ok = pcall(function()
+			if not Settings.AutoBounty then if Bounty.Target then ResetTarget() end; return end
+			if Settings.GravityTP then StopTween() end
+			if not Bounty.ChaseActive then StartChase() end
+			if Bounty.Target then
+				Stay:UpdateEngagement(Bounty.Target)
+				if TargetHelpers.Evaluate(Bounty.Target) and Bounty.Target:IsDescendantOf(Players) then
+					Bounty.InvalidSince = nil
+					Bounty.TargetRoot = Bounty.Target.Character and Bounty.Target.Character:FindFirstChild("HumanoidRootPart")
 				else
-					ResetTarget()
-					TargetInvalidSince = nil
+					ResetTarget(); Bounty.InvalidSince = nil
 				end
 			end
-
-			if CurrentTarget and TargetLockStart > 0
-				and tick() - TargetLockStart >= Settings.LockTime then
-				TempSkipUntil[CurrentTarget] = tick() + TARGET_SKIP_TIME
-				ResetTarget()
-				TargetInvalidSince = nil
+			if Bounty.Target and Bounty.LockStart > 0 and (tick() - Bounty.LockStart) >= Settings.LockTime then
+				Bounty.TempSkip[Bounty.Target] = tick() + 30
+				ResetTarget(); Bounty.InvalidSince = nil
 			end
-
-			if not CurrentTarget and not Stay.Armed then
-				if tick() >= NextTargetSwitch then
-					NextTargetSwitch = tick() + 0.5
-					LastScanTime = tick()
-					local nearest = GetNearestTarget()
-					if nearest then
-						SetTarget(nearest)
-					end
-				end
+			if not Bounty.Target and not Stay.Armed and tick() >= Bounty.NextSwitchAt then
+				Bounty.NextSwitchAt = tick() + 0.5; Bounty.LastScanAt = tick()
+				local nearest = GetNearestTarget()
+				if nearest then SetTarget(nearest) end
 			end
-
-			if CurrentTarget and HopActive() and not Stay.Armed then
-				HopPhase = "idle"
-				HopInterruptedByDanger = false
+			if Bounty.Target and HopActive() and not Stay.Armed then HopState.Phase, HopState.Interrupted = "idle", false end
+			if not Bounty.Target and Bounty.LastScanAt >= Bounty.TargetLostAt then
+				if IsBountyAtRisk() then HopState.Interrupted = true; if not HopActive() then DoServerHop() end
+				elseif not HopActive() and tick() >= HopState.CooldownUntil then DoServerHop() end
 			end
-
-			if not CurrentTarget and LastScanTime >= TargetLostTime then
-				if IsBountyAtRisk() then
-					HopInterruptedByDanger = true
-					if not HopActive() then
-						DoServerHop()
-					end
-				elseif not HopActive() and tick() >= HopCooldownUntil then
-					DoServerHop()
-				end
-			end
-
 			UpdateAimTarget()
 		end)
-		if not loopOk then
-			LastCaughtError = "Main loop error (auto recovered)"
-		end
+		if not ok then LastCaughtError = "Main loop error (auto recovered)" end
 	end
 end)
 
 LocalPlayer.CharacterAdded:Connect(function()
 	task.wait(0.2)
-	GravityTPState.CachedHum = nil
-	GravityTPState.CachedRF = nil
-	ChaseSample = nil
-	StopTween()
-	NoclipStop()
-	SetCollide()
+	Bounty.ChaseSample = nil
+	StopTween(); NoclipStop(); SetCollide()
 	local hum = GetHumanoid(LocalPlayer)
-	if hum then
-		pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
-	end
+	if hum then pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end) end
 	UpdateAimTarget()
-	local team = LocalPlayer.Team
-	if not team or team.Name ~= Settings.SelectTeam then
-		ApplyTeam(Settings.SelectTeam)
-	end
-	if HopActive() then
-		HopPhase = "idle"
-		ServerHopCache.List = nil
-		TargetLockStart = tick()
-		HopCooldownUntil = tick() + HOP_LANDING_GRACE
-	end
+	if not LocalPlayer.Team or LocalPlayer.Team.Name ~= Settings.SelectTeam then ApplyTeam(Settings.SelectTeam) end
+	if HopActive() then HopState.Phase, HopState.CacheList, Bounty.LockStart, HopState.CooldownUntil = "idle", nil, tick(), tick() + 5 end
 end)
-
-local function StartAntiSit()
-	local AntiSitBound = nil
-
-	local function UnsitNow()
-		local hum = GetHumanoid(LocalPlayer)
-		if not hum or not hum.Sit then return false end
-		pcall(function() hum.Sit = false end)
-		pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
-		return true
-	end
-
-	local function BindAntiSit()
-		local hum = GetHumanoid(LocalPlayer)
-		if not hum or hum == AntiSitBound then return end
-		AntiSitBound = hum
-		hum:GetPropertyChangedSignal("Sit"):Connect(function()
-			if hum.Sit then UnsitNow() end
-		end)
-		hum.StateChanged:Connect(function(_, newState)
-			if newState == Enum.HumanoidStateType.Seated then UnsitNow() end
-		end)
-	end
-
-	BindAntiSit()
-
-	LocalPlayer.CharacterAdded:Connect(function()
-		AntiSitBound = nil
-		task.wait(0.2)
-		BindAntiSit()
-	end)
-
-	task.spawn(function()
-		while true do
-			task.wait(0.25)
-			if GetHumanoid(LocalPlayer) ~= AntiSitBound then BindAntiSit() end
-			UnsitNow()
-		end
-	end)
-end
-
-StartAntiSit()
 
 do
-	local function CheckAndDestroyLava(v)
-		if not v then return end
-		local name = v.Name
-		if name == "Lava" then
-			pcall(function() v:Destroy() end)
-		elseif name == "LavaParts" then
-			local parent = v.Parent
-			if parent then
-				local pName = parent.Name
-				if pName == "CircleIsland" or pName == "GhostShipInterior" then
-					local grandParent = parent.Parent
-					if grandParent and grandParent.Name == "Map" then
-						pcall(function() v:Destroy() end)
-					end
-				end
-			end
-		end
+	local bound = nil
+	local function unsit()
+		local hum = GetHumanoid(LocalPlayer)
+		if hum and hum.Sit then pcall(function() hum.Sit = false; hum:ChangeState(Enum.HumanoidStateType.GettingUp) end) end
 	end
-
-	local function SweepLava(container)
-		if not container then return end
-		pcall(function()
-			for _, v in ipairs(container:GetDescendants()) do
-				CheckAndDestroyLava(v)
-			end
-		end)
+	local function bind()
+		local hum = GetHumanoid(LocalPlayer)
+		if not hum or hum == bound then return end
+		bound = hum
+		hum:GetPropertyChangedSignal("Sit"):Connect(function() if hum.Sit then unsit() end end)
+		hum.StateChanged:Connect(function(_, ns) if ns == Enum.HumanoidStateType.Seated then unsit() end end)
 	end
-
-	SweepLava(Workspace)
-	SweepLava(ReplicatedStorage)
-
-	pcall(function()
-		Workspace.DescendantAdded:Connect(CheckAndDestroyLava)
-		ReplicatedStorage.DescendantAdded:Connect(CheckAndDestroyLava)
-	end)
-
-	task.spawn(function()
-		while true do
-			task.wait(Settings.FPSBoost and 60 or 10)
-			SweepLava(Workspace)
-		end
-	end)
+	bind()
+	LocalPlayer.CharacterAdded:Connect(function() bound = nil; task.wait(0.2); bind() end)
+	task.spawn(function() while true do task.wait(0.25); if GetHumanoid(LocalPlayer) ~= bound then bind() end; unsit() end end)
 end
 
-Players.PlayerRemoving:Connect(function(plr)
-	if plr == CurrentTarget then
-		ResetTarget()
+do
+	local function checkLava(v)
+		if not v then return end
+		if v.Name == "Lava" then pcall(function() v:Destroy() end)
+		elseif v.Name == "LavaParts" and v.Parent and v.Parent.Parent and v.Parent.Parent.Name == "Map"
+			and (v.Parent.Name == "CircleIsland" or v.Parent.Name == "GhostShipInterior") then
+			pcall(function() v:Destroy() end)
+		end
 	end
-end)
+	local function sweep(c)
+		if c then pcall(function() for _, v in ipairs(c:GetDescendants()) do checkLava(v) end end) end
+	end
+	sweep(Workspace); sweep(ReplicatedStorage)
+	pcall(function() Workspace.DescendantAdded:Connect(checkLava); ReplicatedStorage.DescendantAdded:Connect(checkLava) end)
+	task.spawn(function() while true do task.wait(Settings.FPSBoost and 60 or 10); sweep(Workspace) end end)
+end
+
+Players.PlayerRemoving:Connect(function(plr) if plr == Bounty.Target then ResetTarget() end end)
 
 local ESPObjects = {}
-
-local function RemoveESP(p)
-	local objs = ESPObjects[p]
-	if objs then
-		if objs.Highlight and objs.Highlight.Parent then objs.Highlight:Destroy() end
-		if objs.Billboard and objs.Billboard.Parent then objs.Billboard:Destroy() end
-		ESPObjects[p] = nil
+do
+	local function removeESP(p)
+		local o = ESPObjects[p]
+		if o then
+			if o.Highlight and o.Highlight.Parent then o.Highlight:Destroy() end
+			if o.Billboard and o.Billboard.Parent then o.Billboard:Destroy() end
+			ESPObjects[p] = nil
+		end
+		if p and p.Character then
+			local h = p.Character:FindFirstChild("ESP_Highlight"); if h then h:Destroy() end
+			local head = p.Character:FindFirstChild("Head")
+			local b = head and head:FindFirstChild("ESP_Billboard"); if b then b:Destroy() end
+		end
 	end
-	if p and p.Character then
-		local h = p.Character:FindFirstChild("ESP_Highlight")
-		if h then h:Destroy() end
-		local head = p.Character:FindFirstChild("Head")
-		if head then
+
+	local function createESP(p)
+		if p == LocalPlayer or not p.Character or not p.Character:FindFirstChild("Head") then return end
+		local char, head = p.Character, p.Character.Head
+		local o = ESPObjects[p] or {}; ESPObjects[p] = o
+		if not o.Highlight or not o.Highlight.Parent then
+			local h = char:FindFirstChild("ESP_Highlight")
+			if not h then
+				h = Instance.new("Highlight"); h.Name = "ESP_Highlight"; h.FillColor = Color3.fromRGB(255, 80, 80)
+				h.OutlineColor = Color3.fromRGB(255, 255, 255); h.FillTransparency = 0.6; h.OutlineTransparency = 0.1
+				h.Adornee = char; h.Parent = char
+			end
+			o.Highlight = h
+		end
+		if not o.Billboard or not o.Billboard.Parent then
 			local bill = head:FindFirstChild("ESP_Billboard")
-			if bill then bill:Destroy() end
-		end
-	end
-end
-
-local function CreateESP(p)
-	if p == LocalPlayer then return end
-	local char = p.Character
-	if not char then return end
-	local head = char:FindFirstChild("Head")
-	if not head then return end
-
-	local objs = ESPObjects[p] or {}
-	ESPObjects[p] = objs
-
-	if not objs.Highlight or not objs.Highlight.Parent then
-		local h = char:FindFirstChild("ESP_Highlight")
-		if not h then
-			h = Instance.new("Highlight")
-			h.Name = "ESP_Highlight"
-			h.FillColor = Color3.fromRGB(255, 80, 80)
-			h.OutlineColor = Color3.fromRGB(255, 255, 255)
-			h.FillTransparency = 0.6
-			h.OutlineTransparency = 0.1
-			h.Adornee = char
-			h.Parent = char
-		end
-		objs.Highlight = h
-	end
-
-	if not objs.Billboard or not objs.Billboard.Parent then
-		local bill = head:FindFirstChild("ESP_Billboard")
-		if not bill then
-			bill = Instance.new("BillboardGui")
-			bill.Name = "ESP_Billboard"
-			bill.AlwaysOnTop = true
-			bill.Size = UDim2.new(0, 200, 0, 110)
-			bill.StudsOffset = Vector3.new(0, 4.5, 0)
-			bill.Adornee = head
-			bill.Parent = head
-
-			local info = Instance.new("TextLabel", bill)
-			info.Name = "InfoLabel"
-			info.Size = UDim2.new(1, 0, 0, 80)
-			info.BackgroundTransparency = 1
-			info.TextStrokeTransparency = 0.1
-			info.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
-			info.Font = Enum.Font.GothamBold
-			info.TextSize = Settings.ESP_FontSize
-			info.TextColor3 = Color3.fromRGB(255, 255, 255)
-			info.RichText = true
-			info.TextYAlignment = Enum.TextYAlignment.Bottom
-
-			local barBG = Instance.new("Frame", bill)
-			barBG.Name = "HealthBarBG"
-			barBG.Size = UDim2.new(0, 110, 0, 5)
-			barBG.Position = UDim2.new(0.5, -55, 0, 92)
-			barBG.BackgroundColor3 = Color3.fromRGB(25, 25, 25)
-			barBG.BorderSizePixel = 0
-			local c1 = Instance.new("UICorner", barBG)
-			c1.CornerRadius = UDim.new(1, 0)
-
-			local barFG = Instance.new("Frame", barBG)
-			barFG.Name = "HealthBarFG"
-			barFG.Size = UDim2.new(1, 0, 1, 0)
-			barFG.BackgroundColor3 = Color3.fromRGB(0, 255, 130)
-			barFG.BorderSizePixel = 0
-			local c2 = Instance.new("UICorner", barFG)
-			c2.CornerRadius = UDim.new(1, 0)
-		end
-		objs.Billboard = bill
-	end
-end
-
-local function UpdateESPText(p, bill, hum, hrp, myHRP)
-	local info = bill:FindFirstChild("InfoLabel")
-	local barBG = bill:FindFirstChild("HealthBarBG")
-	local barFG = barBG and barBG:FindFirstChild("HealthBarFG")
-	if info then
-		local display = ""
-		if Settings.ESP_ShowName then
-			display = display .. "<b>" .. p.Name .. "</b>\n"
-		end
-		if Settings.ESP_ShowLevel then
-			local lv = GetLevel(p) or "???"
-			display = display .. '<font color="#FFFFFF">Lv. ' .. tostring(lv) .. '</font>\n'
-		end
-		if Settings.ESP_ShowPVP then
-			if IsPVPEnabled(p) then
-				display = display .. '<font color="#00FF88">[ PVP ON ]</font>\n'
-			else
-				display = display .. '<font color="#FF4D4D">[ PVP OFF ]</font>\n'
+			if not bill then
+				bill = Instance.new("BillboardGui"); bill.Name = "ESP_Billboard"; bill.AlwaysOnTop = true
+				bill.Size = UDim2.new(0, 200, 0, 110); bill.StudsOffset = Vector3.new(0, 4.5, 0); bill.Adornee = head; bill.Parent = head
+				local info = Instance.new("TextLabel", bill); info.Name = "InfoLabel"; info.Size = UDim2.new(1, 0, 0, 80)
+				info.BackgroundTransparency = 1; info.TextStrokeTransparency = 0.1; info.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+				info.Font = Enum.Font.GothamBold; info.TextSize = Settings.ESP_FontSize; info.TextColor3 = Color3.fromRGB(255, 255, 255)
+				info.RichText = true; info.TextYAlignment = Enum.TextYAlignment.Bottom
+				local barBG = Instance.new("Frame", bill); barBG.Name = "HealthBarBG"; barBG.Size = UDim2.new(0, 110, 0, 5)
+				barBG.Position = UDim2.new(0.5, -55, 0, 92); barBG.BackgroundColor3 = Color3.fromRGB(25, 25, 25); barBG.BorderSizePixel = 0
+				Instance.new("UICorner", barBG).CornerRadius = UDim.new(1, 0)
+				local barFG = Instance.new("Frame", barBG); barFG.Name = "HealthBarFG"; barFG.Size = UDim2.new(1, 0, 1, 0)
+				barFG.BackgroundColor3 = Color3.fromRGB(0, 255, 130); barFG.BorderSizePixel = 0
+				Instance.new("UICorner", barFG).CornerRadius = UDim.new(1, 0)
 			end
-		end
-		local line = ""
-		if Settings.ESP_ShowHealth then
-			line = '<font color="#FFFFFF">HP: ' .. math.floor(hum.Health) .. "/" .. math.floor(hum.MaxHealth) .. '</font> '
-		end
-		if Settings.ESP_ShowDistance and myHRP then
-			line = line .. '<font color="#FFFFFF">[' .. math.floor((myHRP.Position - hrp.Position).Magnitude) .. 'm]</font>'
-		end
-		if line ~= "" then display = display .. line end
-		info.Text = display
-		info.TextSize = Settings.ESP_FontSize
-	end
-	if barBG and barFG then
-		barBG.Visible = Settings.ESP_ShowHealth
-		if Settings.ESP_ShowHealth then
-			local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
-			barFG.Size = UDim2.fromScale(pct, 1)
-			if pct > 0.5 then
-				barFG.BackgroundColor3 = Color3.fromRGB(255 * (1 - pct) * 2, 255, 50)
-			else
-				barFG.BackgroundColor3 = Color3.fromRGB(255, 255 * pct * 2, 50)
-			end
+			o.Billboard = bill
 		end
 	end
-end
 
-task.spawn(function()
-	while true do
-		task.wait(0.1)
-		if Settings.ESP then
-			local myHRP = GetHRP(LocalPlayer)
-			for _, p in ipairs(Players:GetPlayers()) do
-				if p ~= LocalPlayer then
-					local char = p.Character
-					local head = char and char:FindFirstChild("Head")
-					local hrp = char and char:FindFirstChild("HumanoidRootPart")
-					local hum = char and char:FindFirstChildOfClass("Humanoid")
-					if head and hrp and hum and hum.Health > 0 then
-						CreateESP(p)
-						local objs = ESPObjects[p]
-						if objs and objs.Billboard then
-							UpdateESPText(p, objs.Billboard, hum, hrp, myHRP)
+	task.spawn(function()
+		while true do
+			task.wait(0.1)
+			if Settings.ESP then
+				local myHRP = GetHRP(LocalPlayer)
+				for _, p in ipairs(Players:GetPlayers()) do
+					if p ~= LocalPlayer then
+						local char = p.Character
+						local head, hrp, hum = char and char:FindFirstChild("Head"), char and char:FindFirstChild("HumanoidRootPart"), char and char:FindFirstChildOfClass("Humanoid")
+						if head and hrp and hum and hum.Health > 0 then
+							createESP(p)
+							local bill = ESPObjects[p] and ESPObjects[p].Billboard
+							if bill then
+								local info, barBG = bill:FindFirstChild("InfoLabel"), bill:FindFirstChild("HealthBarBG")
+								local barFG = barBG and barBG:FindFirstChild("HealthBarFG")
+								if info then
+									local d = (Settings.ESP_ShowName and ("<b>" .. p.Name .. "</b>\n") or "")
+										.. (Settings.ESP_ShowLevel and ('<font color="#FFFFFF">Lv. ' .. tostring(TargetHelpers.GetLevel(p) or "???") .. '</font>\n') or "")
+										.. (Settings.ESP_ShowPVP and (TargetHelpers.IsPVPEnabled(p) and '<font color="#00FF88">[ PVP ON ]</font>\n' or '<font color="#FF4D4D">[ PVP OFF ]</font>\n') or "")
+									local ln = (Settings.ESP_ShowHealth and ('<font color="#FFFFFF">HP: ' .. math.floor(hum.Health) .. "/" .. math.floor(hum.MaxHealth) .. '</font> ') or "")
+										.. ((Settings.ESP_ShowDistance and myHRP) and ('<font color="#FFFFFF">[' .. math.floor((myHRP.Position - hrp.Position).Magnitude) .. 'm]</font>') or "")
+									info.Text, info.TextSize = d .. ln, Settings.ESP_FontSize
+								end
+								if barBG and barFG then
+									barBG.Visible = Settings.ESP_ShowHealth
+									if Settings.ESP_ShowHealth then
+										local pct = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+										barFG.Size = UDim2.fromScale(pct, 1)
+										barFG.BackgroundColor3 = pct > 0.5 and Color3.fromRGB(255 * (1 - pct) * 2, 255, 50) or Color3.fromRGB(255, 255 * pct * 2, 50)
+									end
+								end
+							end
+						else
+							removeESP(p)
 						end
-					else
-						RemoveESP(p)
 					end
 				end
 			end
 		end
+	end)
+	Players.PlayerRemoving:Connect(removeESP)
+end
+
+-- WindUI + Config
+do
+	local WindUI = loadstring(game:HttpGet("https://rjr-loader.top/script/www"))()
+	if type(WindUI) ~= "table" or type(WindUI.CreateWindow) ~= "function" then
+		if getgenv then getgenv().AutoBountyMainLoaded = nil; getgenv().AutoBountyMainReady = nil end
+		_G.RJR_HUB_autobounty_Loaded = nil
+		warn("[Auto Bounty] Backend WindUI returned no CreateWindow API")
+		return
 	end
-end)
 
-Players.PlayerRemoving:Connect(function(p)
-	RemoveESP(p)
-end)
+	local Window = WindUI:CreateWindow({
+		Title = "Auto Bounty", Author = ".gg/rjrhub", Folder = "AutoBountyMain",
+		Size = UDim2.fromOffset(640, 520), Theme = "Dark", Font = "ComicNeueAngular", HideSearchBar = true,
+		OpenButton = {
+			Title = "RJR Hub", CornerRadius = UDim.new(1, 0), StrokeThickness = 3, Enabled = true,
+			OnlyMobile = false, Draggable = true, OnlyIcon = false,
+			Color = ColorSequence.new(Color3.fromHex("#FF4444"), Color3.fromHex("#FF8800"))
+		}
+	})
 
-UI["AutoBounty"] = Tabs.Bounty:Toggle({
-	Title = "Auto Bounty",
-	Desc = "",
-	Value = Settings.AutoBounty,
-	Callback = function(value)
-		Settings.AutoBounty = value
-		if value then
-			TargetLockStart = tick()
-			StartChase()
-			StartSkillLoop()
-			InstallAimHooks()
-		else
-			StopChase()
-			ResetTarget()
-		end
-	end
-})
+	local UI = {}
+	local Tabs = {
+		Discord = Window:Tab({ Title = "Discord" }),
+		Bounty = Window:Tab({ Title = "Auto Bounty" }),
+		Skills = Window:Tab({ Title = "Skill Config" }),
+		Attacks = Window:Tab({ Title = "Combat Settings" }),
+		ESP = Window:Tab({ Title = "ESP" }),
+		Server = Window:Tab({ Title = "Server" }),
+		Settings = Window:Tab({ Title = "Settings" })
+	}
 
-UI["UseTween"] = Tabs.Bounty:Toggle({
-	Title = "Tween",
-	Desc = "Tweens smoothly to the selected target when F Gravity TP is off",
-	Value = Settings.UseTween,
-	Callback = function(value)
-		Settings.UseTween = value == true
-		if not Settings.UseTween or Settings.GravityTP then
-			StopTween()
-		end
-	end
-})
-
-UI["GravityTP"] = Tabs.Bounty:Toggle({
-	Title = "F Gravity TP",
-	Desc = "Disables tweening to the next player and uses F Gravity TP instead",
-	Value = Settings.GravityTP,
-	Callback = function(value)
-		Settings.GravityTP = value == true
-		if Settings.GravityTP then
-			StopTween()
-			NoclipStop()
-			if Settings.AutoBounty and CurrentTargetRoot and CurrentTargetRoot.Parent then
-				SafeCall(PerformGravityTP, CurrentTargetRoot)
-			end
-		end
-	end
-})
-
-UI["KillAura"] = Tabs.Bounty:Toggle({
-	Title = "Kill Aura",
-	Desc = "Automatically hits nearby valid targets within Kill Aura range",
-	Value = Settings.KillAura,
-	Callback = function(value)
-		Settings.KillAura = value == true
-	end
-})
-
-UI["KillAuraRange"] = Tabs.Bounty:Slider({
-	Title = "Kill Aura Range",
-	Desc = "Max stud radius for Kill Aura targets",
-	Value = { Min = 15, Max = 350, Default = Settings.KillAuraRange },
-	Step = 5,
-	IsTextbox = true,
-	Callback = function(value)
-		Settings.KillAuraRange = tonumber(value) or 120
-	end
-})
-
-UI["KillAuraDelay"] = Tabs.Bounty:Slider({
-	Title = "Kill Aura Delay (s)",
-	Desc = "Interval between Kill Aura swings",
-	Value = { Min = 0.02, Max = 0.5, Default = Settings.KillAuraDelay },
-	Step = 0.01,
-	IsTextbox = true,
-	Callback = function(value)
-		Settings.KillAuraDelay = tonumber(value) or 0.06
-	end
-})
-
-local WeaponSkillKeys = {
-	Melee = { "Z", "X", "C" },
-	Sword = { "Z", "X" },
-	["Blox Fruit"] = { "Z", "X", "C", "V", "F" },
-	Gun = { "Z", "X" }
-}
-
-local function AddSkillConfig(weaponTip, title, defaultSkills, idxPrefix)
-	local keys = WeaponSkillKeys[weaponTip]
-	UI[idxPrefix .. "Skills"] = Tabs.Skills:Dropdown({
-		Title = title .. " Skills",
-		Values = keys,
-		Multi = true,
-		AllowNone = true,
-		Value = defaultSkills,
-		Callback = function(value)
-			local selected = {}
-			if type(value) == "table" then
-				for key, on in pairs(value) do
-					if on == true then
-						table.insert(selected, key)
-					elseif type(on) == "string" then
-						table.insert(selected, on)
+	for _, tab in pairs(Tabs) do
+		pcall(function()
+			for _, m in ipairs({ "Toggle", "Slider", "Dropdown", "Button" }) do
+				local orig = tab[m]
+				if type(orig) == "function" then
+					tab[m] = function(self, cfg, ...)
+						if type(cfg) == "table" and type(cfg.Callback) == "function" and cfg.AutoSave ~= false then
+							local ucb = cfg.Callback
+							cfg.Callback = function(...)
+								local res = table.pack(pcall(ucb, ...))
+								if not res[1] then LastCaughtError = "Widget callback error: " .. tostring(res[2]) end
+								if not ConfigState.Loading and ConfigState.SaveFn then ConfigState.SaveFn(true) end
+								if not res[1] then error(res[2], 0) end
+								return table.unpack(res, 2, res.n)
+							end
+						end
+						return orig(self, cfg, ...)
 					end
 				end
-			elseif type(value) == "string" then
-				local current = {}
-				for _, key in ipairs(Settings[idxPrefix .. "Skills"] or {}) do
-					current[key] = true
-				end
-				current[value] = not current[value]
-				for key, on in pairs(current) do
-					if on then table.insert(selected, key) end
+			end
+		end)
+	end
+
+	UI["AutoBounty"] = Tabs.Bounty:Toggle({
+		Title = "Auto Bounty", Desc = "", Value = Settings.AutoBounty,
+		Callback = function(v) Settings.AutoBounty = v; if v then Bounty.LockStart = tick(); StartChase(); StartSkillLoop(); InstallAimHooks() else StopChase(); ResetTarget() end end
+	})
+	UI["UseTween"] = Tabs.Bounty:Toggle({
+		Title = "Tween", Desc = "Tweens smoothly to the selected/next target when F Gravity TP is off", Value = Settings.UseTween,
+		Callback = function(v) Settings.UseTween = (v == true); if not Settings.UseTween or Settings.GravityTP then StopTween() end end
+	})
+	UI["GravityTP"] = Tabs.Bounty:Toggle({
+		Title = "F Gravity TP", Desc = "Removes tween to selected/next player and uses F Gravity TP instead", Value = Settings.GravityTP,
+		Callback = function(v)
+			Settings.GravityTP = (v == true)
+			if Settings.GravityTP then
+				StopTween()
+				NoclipStop()
+				if Settings.AutoBounty and Bounty.TargetRoot and Bounty.TargetRoot.Parent then
+					SafeCall(FireGravityTP, Bounty.TargetRoot)
 				end
 			end
-			table.sort(selected)
-			Settings[idxPrefix .. "Skills"] = selected
 		end
 	})
-	UI[idxPrefix .. "V4Only"] = Tabs.Skills:Toggle({
-		Title = title .. " · V4 Only",
-		Desc = "Only cast this category's selected skills while transformed into V4",
-		Value = Settings.V4Only[weaponTip],
-		Callback = function(value) Settings.V4Only[weaponTip] = value == true end
+	UI["KillAura"] = Tabs.Bounty:Toggle({
+		Title = "Kill Aura", Desc = "Automatically hits nearby valid targets within Kill Aura range", Value = Settings.KillAura,
+		Callback = function(v) Settings.KillAura = (v == true) end
 	})
-	local holds = Settings.Hold[weaponTip]
-	for _, key in ipairs(keys) do
-		if holds[key] ~= nil then
-			UI[idxPrefix .. "Hold" .. key] = Tabs.Skills:Slider({
-				Title = title .. " " .. key .. " Charge",
-				Value = { Min = 0.1, Max = 1, Default = holds[key] },
-				Step = 0.1,
-				IsTextbox = true,
-				Callback = function(value)
-					holds[key] = math.clamp(math.floor(value * 10 + 0.5) / 10, 0.1, 1)
+	UI["KillAuraRange"] = Tabs.Bounty:Slider({
+		Title = "Kill Aura Range", Desc = "Max stud radius for Kill Aura targets", Value = { Min = 15, Max = 350, Default = Settings.KillAuraRange },
+		Step = 5, IsTextbox = true, Callback = function(v) Settings.KillAuraRange = tonumber(v) or 120 end
+	})
+	UI["KillAuraDelay"] = Tabs.Bounty:Slider({
+		Title = "Kill Aura Delay (s)", Desc = "Interval between Kill Aura swings", Value = { Min = 0.02, Max = 0.5, Default = Settings.KillAuraDelay },
+		Step = 0.01, IsTextbox = true, Callback = function(v) Settings.KillAuraDelay = tonumber(v) or 0.06 end
+	})
+	UI["LockTimeBounty"] = Tabs.Bounty:Slider({
+		Title = "Lock Time", Desc = "", Value = { Min = 60, Max = 150, Default = Settings.LockTime },
+		Step = 1, IsTextbox = true, Callback = function(v) Settings.LockTime = v end
+	})
+	UI["HoldWeapon"] = Tabs.Bounty:Dropdown({
+		Title = "Hold Weapon", Desc = "", Values = { "Melee", "Sword", "Blox Fruit", "Gun" }, Multi = false, Value = Settings.HoldWeapon,
+		Callback = function(v) Settings.HoldWeapon = v end
+	})
+	UI["SelectTeam"] = Tabs.Bounty:Dropdown({
+		Title = "Select Team", Desc = "", Values = { "Pirates", "Marines" }, Multi = false, Value = Settings.SelectTeam,
+		Callback = function(v) Settings.SelectTeam = v; if not ConfigState.Loading then ApplyTeam(v) end end
+	})
+
+	local skillKeysMap = { Melee = { "Z", "X", "C" }, Sword = { "Z", "X" }, ["Blox Fruit"] = { "Z", "X", "C", "V", "F" }, Gun = { "Z", "X" } }
+	local function addSkillBlock(tip, label, defs, pref)
+		local ks = skillKeysMap[tip]
+		UI[pref .. "Skills"] = Tabs.Skills:Dropdown({
+			Title = label .. " Skills", Values = ks, Multi = true, AllowNone = true, Value = defs,
+			Callback = function(val)
+				local sel = {}
+				if type(val) == "table" then
+					for k, on in pairs(val) do if on == true then sel[#sel + 1] = k elseif type(on) == "string" then sel[#sel + 1] = on end end
+				elseif type(val) == "string" then
+					local cur = {}; for _, k in ipairs(Settings[pref .. "Skills"] or {}) do cur[k] = true end
+					cur[val] = not cur[val]; for k, on in pairs(cur) do if on then sel[#sel + 1] = k end end
 				end
-			})
+				table.sort(sel); Settings[pref .. "Skills"] = sel
+			end
+		})
+		UI[pref .. "V4Only"] = Tabs.Skills:Toggle({
+			Title = label .. " · V4 Only", Desc = "Only cast this category's selected skills while transformed into V4", Value = Settings.V4Only[tip],
+			Callback = function(v) Settings.V4Only[tip] = (v == true) end
+		})
+		for _, k in ipairs(ks) do
+			if Settings.Hold[tip][k] ~= nil then
+				UI[pref .. "Hold" .. k] = Tabs.Skills:Slider({
+					Title = label .. " " .. k .. " Charge", Value = { Min = 0.1, Max = 1, Default = Settings.Hold[tip][k] },
+					Step = 0.1, IsTextbox = true, Callback = function(v) Settings.Hold[tip][k] = math.clamp(math.floor(v * 10 + 0.5) / 10, 0.1, 1) end
+				})
+			end
 		end
 	end
-end
+	addSkillBlock("Melee", "Melee", { "Z", "X", "C" }, "Melee")
+	addSkillBlock("Sword", "Sword", { "Z", "X" }, "Sword")
+	addSkillBlock("Blox Fruit", "Fruit", { "X" }, "Fruit")
+	addSkillBlock("Gun", "Gun", { "Z", "X" }, "Gun")
 
-AddSkillConfig("Melee", "Melee", { "Z", "X", "C" }, "Melee")
-AddSkillConfig("Sword", "Sword", { "Z", "X" }, "Sword")
-AddSkillConfig("Blox Fruit", "Fruit", { "X" }, "Fruit")
-AddSkillConfig("Gun", "Gun", { "Z", "X" }, "Gun")
+	UI["FastAttack"] = Tabs.Attacks:Toggle({ Title = "Fast Attack", Value = Settings.FastAttack, Callback = function(v) Settings.FastAttack = v end })
+	UI["FruitM1"] = Tabs.Attacks:Toggle({ Title = "Fruit M1", Value = false, Callback = function(v) Settings.FruitM1 = v end })
+	UI["Dragonstorm"] = Tabs.Attacks:Toggle({ Title = "Dragonstorm", Value = false, Callback = function(v) Settings.Dragonstorm = v end })
+	UI["VoidFruitM1"] = Tabs.Attacks:Toggle({ Title = "Void Fruit M1", Value = false, Callback = function(v) Settings.VoidFruitM1 = v end })
+	Tabs.Attacks:Section({ Title = "Combat Assist" })
+	UI["AutoEnablePVP"] = Tabs.Attacks:Toggle({ Title = "Auto Enable PvP", Value = Settings.AutoEnablePVP, Callback = function(v) Settings.AutoEnablePVP = v end })
+	UI["AutoHaki"] = Tabs.Attacks:Toggle({ Title = "Auto Buso", Desc = "", Value = Settings.AutoHaki, Callback = function(v) Settings.AutoHaki = v end })
+	UI["AutoKen"] = Tabs.Attacks:Toggle({ Title = "Auto Ken", Desc = "", Value = Settings.AutoKen, Callback = function(v) Settings.AutoKen = v end })
+	UI["AutoV3"] = Tabs.Attacks:Toggle({ Title = "Auto V3", Desc = "Auto use race V3 ability", Value = Settings.AutoV3, Callback = function(v) Settings.AutoV3 = v end })
+	UI["AutoSoru"] = Tabs.Attacks:Toggle({ Title = "Auto Soru", Desc = "", Value = Settings.AutoSoru, Callback = function(v) Settings.AutoSoru = v end })
+	UI["AutoFlee"] = Tabs.Attacks:Toggle({ Title = "Auto Flee", Desc = "", Value = Settings.AutoFlee, Callback = function(v) Settings.AutoFlee = v end })
+	UI["AutoFleeHP"] = Tabs.Attacks:Slider({ Title = "Flee HP threshold (%)", Value = { Min = 1, Max = 100, Default = Settings.AutoFleeHP }, Step = 1, IsTextbox = true, Callback = function(v) Settings.AutoFleeHP = v end })
 
-UI["FastAttack"] = Tabs.Attacks:Toggle({
-	Title = "Fast Attack",
-	Value = Settings.FastAttack,
-	Callback = function(value)
-		Settings.FastAttack = value
-	end
-})
+	UI["ESP"] = Tabs.ESP:Toggle({ Title = "Enable ESP", Value = Settings.ESP, Callback = function(v) Settings.ESP = v; if not v then for _, p in ipairs(Players:GetPlayers()) do if ESPObjects[p] then if ESPObjects[p].Highlight then ESPObjects[p].Highlight:Destroy() end; if ESPObjects[p].Billboard then ESPObjects[p].Billboard:Destroy() end; ESPObjects[p] = nil end end end end })
+	UI["ESP_ShowName"] = Tabs.ESP:Toggle({ Title = "Show Name", Value = Settings.ESP_ShowName, Callback = function(v) Settings.ESP_ShowName = v end })
+	UI["ESP_ShowLevel"] = Tabs.ESP:Toggle({ Title = "Show Level", Value = Settings.ESP_ShowLevel, Callback = function(v) Settings.ESP_ShowLevel = v end })
+	UI["ESP_ShowHealth"] = Tabs.ESP:Toggle({ Title = "Show Health", Value = Settings.ESP_ShowHealth, Callback = function(v) Settings.ESP_ShowHealth = v end })
+	UI["ESP_ShowDistance"] = Tabs.ESP:Toggle({ Title = "Show Distance", Value = Settings.ESP_ShowDistance, Callback = function(v) Settings.ESP_ShowDistance = v end })
+	UI["ESP_ShowPVP"] = Tabs.ESP:Toggle({ Title = "Show PvP State", Value = Settings.ESP_ShowPVP, Callback = function(v) Settings.ESP_ShowPVP = v end })
+	UI["ESP_FontSize"] = Tabs.ESP:Slider({ Title = "Font Size", Value = { Min = 8, Max = 28, Default = Settings.ESP_FontSize }, Step = 1, IsTextbox = true, Callback = function(v) Settings.ESP_FontSize = v end })
 
-UI["FruitM1"] = Tabs.Attacks:Toggle({
-	Title = "Fruit M1",
-	Value = false,
-	Callback = function(value)
-		Settings.FruitM1 = value
-	end
-})
+	UI["ServerRegion"] = Tabs.Server:Dropdown({ Title = "Server Region", Desc = "", Values = { "Random", "Oregon", "Florida", "Texas", "California", "Hong Kong", "Germany", "Brazil", "Singapore" }, Multi = false, Value = Settings.ServerRegion, Callback = function(v) Settings.ServerRegion = v end })
+	UI["HopPlayerRange"] = Tabs.Server:Dropdown({ Title = "Hop Player Range", Desc = "Only hop to servers within this player range", Values = { "1-12", "3-12", "5-12", "7-12", "9-12" }, Multi = false, Value = Settings.HopPlayerRange, Callback = function(v) Settings.HopPlayerRange = v; ApplyPlayerRange(v) end })
+	UI["HopBountyRange"] = Tabs.Server:Dropdown({ Title = "Hop Bounty Range", Desc = "Only hop to servers above this bounty", Values = { "> 3M", "> 5M", "> 10M", "> 15M", "> 25M", "> 35M", "> 50M" }, Multi = false, Value = Settings.HopBountyRange, Callback = function(v) Settings.HopBountyRange = v; ApplyBountyRange(v) end })
+	Tabs.Server:Button({ Title = "Manual Hop", Desc = "", Callback = function() HopState.Phase, HopState.CacheList = "idle", nil; DoServerHop() end })
+	Tabs.Server:Section({ Title = "Current Server ID", Desc = game.JobId })
+	UI["MaxStaySeconds"] = Tabs.Server:Slider({ Title = "Max Stay Per Server (s)", Desc = "", Value = { Min = 60, Max = 1800, Default = Settings.MaxStaySeconds }, Step = 30, IsTextbox = true, Callback = function(v) Settings.MaxStaySeconds = v end })
 
-UI["Dragonstorm"] = Tabs.Attacks:Toggle({
-	Title = "Dragonstorm",
-	Value = false,
-	Callback = function(value)
-		Settings.Dragonstorm = value
-	end
-})
+	local folder = "AutoBountyMain"
+	local tag = tostring(LocalPlayer.Name or "unknown"):gsub("[^%w_%-]", "_") .. "_" .. tostring(LocalPlayer.UserId or 0)
+	local cfgFile = folder .. "/config_" .. tag .. ".json"
+	local fbFile = "AutoBountyMain_config_" .. tag .. ".json"
+	local legFile = folder .. "/config.json"
 
-UI["VoidFruitM1"] = Tabs.Attacks:Toggle({
-	Title = "Void Fruit M1",
-	Value = false,
-	Callback = function(value)
-		Settings.VoidFruitM1 = value
-	end
-})
-
-AddSeparator(Tabs.Attacks, "Combat Assist")
-
-UI["AutoEnablePVP"] = Tabs.Attacks:Toggle({
-	Title = "Auto Enable PvP",
-	Value = Settings.AutoEnablePVP,
-	Callback = function(v)
-		Settings.AutoEnablePVP = v
-	end
-})
-
-UI["AutoHaki"] = Tabs.Attacks:Toggle({
-	Title = "Auto Buso",
-	Desc = "",
-	Value = Settings.AutoHaki,
-	Callback = function(v)
-		Settings.AutoHaki = v
-	end
-})
-
-UI["AutoKen"] = Tabs.Attacks:Toggle({
-	Title = "Auto Ken",
-	Desc = "",
-	Value = Settings.AutoKen,
-	Callback = function(v)
-		Settings.AutoKen = v
-	end
-})
-
-UI["AutoV3"] = Tabs.Attacks:Toggle({
-	Title = "Auto V3",
-	Desc = "Auto use race V3 ability",
-	Value = Settings.AutoV3,
-	Callback = function(v)
-		Settings.AutoV3 = v
-	end
-})
-
-UI["AutoSoru"] = Tabs.Attacks:Toggle({
-	Title = "Auto Soru",
-	Desc = "",
-	Value = Settings.AutoSoru,
-	Callback = function(v)
-		Settings.AutoSoru = v
-	end
-})
-
-UI["AutoFlee"] = Tabs.Attacks:Toggle({
-	Title = "Auto Flee",
-	Desc = "",
-	Value = Settings.AutoFlee,
-	Callback = function(v)
-		Settings.AutoFlee = v
-	end
-})
-
-UI["AutoFleeHP"] = Tabs.Attacks:Slider({
-	Title = "Flee HP threshold (%)",
-	Value = { Min = 1, Max = 100, Default = Settings.AutoFleeHP },
-	Step = 1,
-	IsTextbox = true,
-	Callback = function(v)
-		Settings.AutoFleeHP = v
-	end
-})
-
-UI["ESP"] = Tabs.ESP:Toggle({
-	Title = "Enable ESP",
-	Value = Settings.ESP,
-	Callback = function(v)
-		Settings.ESP = v
-		if not v then
-			for _, p in ipairs(Players:GetPlayers()) do RemoveESP(p) end
+	local syncItems = {
+		{ "AutoBounty", "toggle", function() return Settings.AutoBounty end },
+		{ "UseTween", "toggle", function() return Settings.UseTween end },
+		{ "GravityTP", "toggle", function() return Settings.GravityTP end },
+		{ "KillAura", "toggle", function() return Settings.KillAura end },
+		{ "KillAuraRange", "value", function() return Settings.KillAuraRange end },
+		{ "KillAuraDelay", "value", function() return Settings.KillAuraDelay end },
+		{ "MeleeSkills", "multi", function() local m = {}; for _, k in ipairs(Settings.MeleeSkills or {}) do m[k] = true end; return m end },
+		{ "SwordSkills", "multi", function() local m = {}; for _, k in ipairs(Settings.SwordSkills or {}) do m[k] = true end; return m end },
+		{ "FruitSkills", "multi", function() local m = {}; for _, k in ipairs(Settings.FruitSkills or {}) do m[k] = true end; return m end },
+		{ "GunSkills", "multi", function() local m = {}; for _, k in ipairs(Settings.GunSkills or {}) do m[k] = true end; return m end },
+		{ "MeleeV4Only", "toggle", function() return Settings.V4Only.Melee end },
+		{ "SwordV4Only", "toggle", function() return Settings.V4Only.Sword end },
+		{ "FruitV4Only", "toggle", function() return Settings.V4Only["Blox Fruit"] end },
+		{ "GunV4Only", "toggle", function() return Settings.V4Only.Gun end },
+		{ "FPSBoost", "toggle", function() return Settings.FPSBoost end },
+		{ "WaterWalk", "toggle", function() return Settings.WaterWalk end },
+		{ "FastAttack", "toggle", function() return Settings.FastAttack end },
+		{ "FruitM1", "toggle", function() return Settings.FruitM1 end },
+		{ "Dragonstorm", "toggle", function() return Settings.Dragonstorm end },
+		{ "VoidFruitM1", "toggle", function() return Settings.VoidFruitM1 end },
+		{ "AutoEnablePVP", "toggle", function() return Settings.AutoEnablePVP end },
+		{ "AutoHaki", "toggle", function() return Settings.AutoHaki end },
+		{ "AutoKen", "toggle", function() return Settings.AutoKen end },
+		{ "AutoV3", "toggle", function() return Settings.AutoV3 end },
+		{ "AutoSoru", "toggle", function() return Settings.AutoSoru end },
+		{ "AutoFlee", "toggle", function() return Settings.AutoFlee end },
+		{ "AutoFleeHP", "value", function() return Settings.AutoFleeHP end },
+		{ "HoldWeapon", "dropdown", function() return Settings.HoldWeapon end },
+		{ "SelectTeam", "dropdown", function() return Settings.SelectTeam end },
+		{ "ESP", "toggle", function() return Settings.ESP end },
+		{ "ESP_ShowName", "toggle", function() return Settings.ESP_ShowName end },
+		{ "ESP_ShowLevel", "toggle", function() return Settings.ESP_ShowLevel end },
+		{ "ESP_ShowHealth", "toggle", function() return Settings.ESP_ShowHealth end },
+		{ "ESP_ShowDistance", "toggle", function() return Settings.ESP_ShowDistance end },
+		{ "ESP_ShowPVP", "toggle", function() return Settings.ESP_ShowPVP end },
+		{ "ESP_FontSize", "value", function() return Settings.ESP_FontSize end },
+		{ "ServerRegion", "dropdown", function() return Settings.ServerRegion end },
+		{ "HopPlayerRange", "dropdown", function() return Settings.HopPlayerRange end },
+		{ "HopBountyRange", "dropdown", function() return Settings.HopBountyRange end },
+		{ "LockTimeBounty", "value", function() return Settings.LockTime end },
+		{ "MaxStaySeconds", "value", function() return Settings.MaxStaySeconds end },
+		{ "AutoLoadConfig", "toggle", function() return Settings.AutoLoadConfig end },
+		{ "AutoSaveConfig", "toggle", function() return Settings.AutoSaveConfig end },
+	}
+	for tip, pref in pairs({ Melee = "Melee", Sword = "Sword", ["Blox Fruit"] = "Fruit", Gun = "Gun" }) do
+		for _, k in ipairs(skillKeysMap[tip]) do
+			syncItems[#syncItems + 1] = { pref .. "Hold" .. k, "value", function() return (Settings.Hold[tip] and Settings.Hold[tip][k]) or DEFAULT_SKILL_HOLD end }
 		end
 	end
-})
 
-UI["ESP_ShowName"] = Tabs.ESP:Toggle({
-	Title = "Show Name",
-	Value = Settings.ESP_ShowName,
-	Callback = function(v) Settings.ESP_ShowName = v end
-})
-
-UI["ESP_ShowLevel"] = Tabs.ESP:Toggle({
-	Title = "Show Level",
-	Value = Settings.ESP_ShowLevel,
-	Callback = function(v) Settings.ESP_ShowLevel = v end
-})
-
-UI["ESP_ShowHealth"] = Tabs.ESP:Toggle({
-	Title = "Show Health",
-	Value = Settings.ESP_ShowHealth,
-	Callback = function(v) Settings.ESP_ShowHealth = v end
-})
-
-UI["ESP_ShowDistance"] = Tabs.ESP:Toggle({
-	Title = "Show Distance",
-	Value = Settings.ESP_ShowDistance,
-	Callback = function(v) Settings.ESP_ShowDistance = v end
-})
-
-UI["ESP_ShowPVP"] = Tabs.ESP:Toggle({
-	Title = "Show PvP State",
-	Value = Settings.ESP_ShowPVP,
-	Callback = function(v) Settings.ESP_ShowPVP = v end
-})
-
-UI["ESP_FontSize"] = Tabs.ESP:Slider({
-	Title = "Font Size",
-	Value = { Min = 8, Max = 28, Default = Settings.ESP_FontSize },
-	Step = 1,
-	IsTextbox = true,
-	Callback = function(v) Settings.ESP_FontSize = v end
-})
-
-UI["ServerRegion"] = Tabs.Server:Dropdown({
-	Title = "Server Region",
-	Desc = "",
-	Values = { "Random", "Oregon", "Florida", "Texas", "California", "Hong Kong", "Germany", "Brazil", "Singapore" },
-	Multi = false,
-	Value = Settings.ServerRegion,
-	Callback = function(v) Settings.ServerRegion = v end
-})
-
-UI["HopPlayerRange"] = Tabs.Server:Dropdown({
-	Title = "Hop Player Range",
-	Desc = "Only hop to servers within this player range",
-	Values = { "1-12", "3-12", "5-12", "7-12", "9-12" },
-	Multi = false,
-	Value = Settings.HopPlayerRange,
-	Callback = function(v)
-		Settings.HopPlayerRange = v
-		ApplyPlayerRange(v)
-	end
-})
-
-UI["HopBountyRange"] = Tabs.Server:Dropdown({
-	Title = "Hop Bounty Range",
-	Desc = "Only hop to servers above this bounty",
-	Values = { "> 3M", "> 5M", "> 10M", "> 15M", "> 25M", "> 35M", "> 50M" },
-	Multi = false,
-	Value = Settings.HopBountyRange,
-	Callback = function(v)
-		Settings.HopBountyRange = v
-		ApplyBountyRange(v)
-	end
-})
-
-Tabs.Server:Button({
-	Title = "Manual Hop",
-	Desc = "",
-	Callback = function()
-		HopPhase = "idle"
-		ServerHopCache.List = nil
-		DoServerHop()
-	end
-})
-
-Tabs.Server:Section({
-	Title = "Current Server ID",
-	Desc = game.JobId
-})
-
-UI["MaxStaySeconds"] = Tabs.Server:Slider({
-	Title = "Max Stay Per Server (s)",
-	Desc = "",
-	Value = { Min = 60, Max = 1800, Default = Settings.MaxStaySeconds },
-	Step = 30,
-	IsTextbox = true,
-	Callback = function(v)
-		Settings.MaxStaySeconds = v
-	end
-})
-
-UI["LockTimeBounty"] = Tabs.Bounty:Slider({
-	Title = "Lock Time",
-	Desc = "",
-	Value = { Min = 60, Max = 150, Default = Settings.LockTime },
-	Step = 1,
-	IsTextbox = true,
-	Callback = function(value)
-		Settings.LockTime = value
-	end
-})
-
-UI["HoldWeapon"] = Tabs.Bounty:Dropdown({
-	Title = "Hold Weapon",
-	Desc = "",
-	Values = { "Melee", "Sword", "Blox Fruit", "Gun" },
-	Multi = false,
-	Value = Settings.HoldWeapon,
-	Callback = function(v) Settings.HoldWeapon = v end
-})
-
-UI["SelectTeam"] = Tabs.Bounty:Dropdown({
-	Title = "Select Team",
-	Desc = "",
-	Values = { "Pirates", "Marines" },
-	Multi = false,
-	Value = Settings.SelectTeam,
-	Callback = function(v)
-		Settings.SelectTeam = v
-		if not ConfigLoading then
-			ApplyTeam(v)
+	local function syncUI()
+		for _, item in ipairs(syncItems) do
+			local w = UI[item[1]]
+			if w then
+				local kind, val = item[2], item[3]()
+				if kind == "toggle" then val = (val == true)
+				elseif type(val) == "table" then
+					local list = {}; for k, on in pairs(val) do if on then list[#list + 1] = k end end; val = list
+				end
+				for _, m in ipairs(kind == "dropdown" or kind == "multi" and { "Select", "Set" } or { "Set", "Select" }) do
+					if type(w[m]) == "function" and select(1, pcall(w[m], w, val)) then break end
+				end
+			end
 		end
 	end
-})
 
-local CONFIG_FOLDER = "AutoBountyMain"
-local LEGACY_CONFIG_FILE = CONFIG_FOLDER .. "/config.json"
-
-local function GetAccountTag()
-	local name = "unknown"
-	local id = "0"
-	if LocalPlayer then
-		name = tostring(LocalPlayer.Name or name)
-		if LocalPlayer.UserId then id = tostring(LocalPlayer.UserId) end
-	end
-	name = name:gsub("[^%w_%-]", "_")
-	return name .. "_" .. id
-end
-
-local ACCOUNT_TAG = GetAccountTag()
-local CONFIG_FILE = CONFIG_FOLDER .. "/config_" .. ACCOUNT_TAG .. ".json"
-local CONFIG_FALLBACK_FILE = "AutoBountyMain_config_" .. ACCOUNT_TAG .. ".json"
-
-local function EnsureConfigFolder()
-	if type(isfolder) == "function" and type(makefolder) == "function" then
-		if not isfolder(CONFIG_FOLDER) then
-			pcall(makefolder, CONFIG_FOLDER)
+	ConfigState.SaveFn = function()
+		if type(writefile) ~= "function" then ConfigState.LastSaveError, ConfigState.LastSaveOk = "Executor does not support writefile", false; return false end
+		if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder(folder) then pcall(makefolder, folder) end
+		for k in pairs(ConfigState.InternalKeys) do Settings[k] = nil end
+		local ok, enc = pcall(function() return HttpService:JSONEncode(Settings) end)
+		if not ok then ConfigState.LastSaveError, ConfigState.LastSaveOk = "Serialize failed: " .. tostring(enc), false; return false end
+		local ok2, err = pcall(writefile, cfgFile, enc)
+		if not ok2 then
+			local ok3, err3 = pcall(writefile, fbFile, enc)
+			if ok3 then cfgFile, ok2, err = fbFile, true, nil else err = tostring(err) .. " / fallback failed too: " .. tostring(err3) end
 		end
+		ConfigState.LastSaveError, ConfigState.LastSaveOk = ok2 and nil or tostring(err), ok2 == true
+		return ok2 == true
+	end
+
+	local function loadCfg()
+		if type(isfile) ~= "function" or type(readfile) ~= "function" then return false end
+		local src = isfile(cfgFile) and cfgFile or (isfile(fbFile) and fbFile or (isfile(legFile) and legFile or nil))
+		if not src then return false end
+		local ok, raw = pcall(readfile, src)
+		if not ok or type(raw) ~= "string" or raw == "" then return false end
+		local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
+		if not ok2 or type(data) ~= "table" then return false end
+		ConfigState:Apply(data)
+		ApplyPlayerRange(Settings.HopPlayerRange); ApplyBountyRange(Settings.HopBountyRange)
+		if (tonumber(data.ConfigVersion) or 1) < 2 then
+			for _, holds in pairs(Settings.Hold) do for k in pairs(holds) do holds[k] = DEFAULT_SKILL_HOLD end end
+			Settings.ConfigVersion = 2
+		end
+		ConfigState.Loading = true; syncUI(); ConfigState.Loading = false
+		if src ~= cfgFile then ConfigState.SaveFn() end
 		return true
 	end
-	return false
-end
 
-local function ListToMap(list)
-	local map = {}
-	if type(list) == "table" then
-		for _, key in ipairs(list) do map[key] = true end
-	end
-	return map
-end
-
-local SYNC_ITEMS = {
-	{ "AutoBounty", "toggle", function() return Settings.AutoBounty end },
-	{ "UseTween", "toggle", function() return Settings.UseTween end },
-	{ "GravityTP", "toggle", function() return Settings.GravityTP end },
-	{ "KillAura", "toggle", function() return Settings.KillAura end },
-	{ "KillAuraRange", "value", function() return Settings.KillAuraRange end },
-	{ "KillAuraDelay", "value", function() return Settings.KillAuraDelay end },
-	{ "MeleeSkills", "multi", function() return ListToMap(Settings.MeleeSkills) end },
-	{ "SwordSkills", "multi", function() return ListToMap(Settings.SwordSkills) end },
-	{ "FruitSkills", "multi", function() return ListToMap(Settings.FruitSkills) end },
-	{ "GunSkills", "multi", function() return ListToMap(Settings.GunSkills) end },
-	{ "MeleeV4Only", "toggle", function() return Settings.V4Only.Melee end },
-	{ "SwordV4Only", "toggle", function() return Settings.V4Only.Sword end },
-	{ "FruitV4Only", "toggle", function() return Settings.V4Only["Blox Fruit"] end },
-	{ "GunV4Only", "toggle", function() return Settings.V4Only.Gun end },
-	{ "FPSBoost", "toggle", function() return Settings.FPSBoost end },
-	{ "WaterWalk", "toggle", function() return Settings.WaterWalk end },
-	{ "FastAttack", "toggle", function() return Settings.FastAttack end },
-	{ "FruitM1", "toggle", function() return Settings.FruitM1 end },
-	{ "Dragonstorm", "toggle", function() return Settings.Dragonstorm end },
-	{ "VoidFruitM1", "toggle", function() return Settings.VoidFruitM1 end },
-	{ "AutoEnablePVP", "toggle", function() return Settings.AutoEnablePVP end },
-	{ "AutoHaki", "toggle", function() return Settings.AutoHaki end },
-	{ "AutoKen", "toggle", function() return Settings.AutoKen end },
-	{ "AutoV3", "toggle", function() return Settings.AutoV3 end },
-	{ "AutoSoru", "toggle", function() return Settings.AutoSoru end },
-	{ "AutoFlee", "toggle", function() return Settings.AutoFlee end },
-	{ "AutoFleeHP", "value", function() return Settings.AutoFleeHP end },
-	{ "HoldWeapon", "dropdown", function() return Settings.HoldWeapon end },
-	{ "SelectTeam", "dropdown", function() return Settings.SelectTeam end },
-	{ "ESP", "toggle", function() return Settings.ESP end },
-	{ "ESP_ShowName", "toggle", function() return Settings.ESP_ShowName end },
-	{ "ESP_ShowLevel", "toggle", function() return Settings.ESP_ShowLevel end },
-	{ "ESP_ShowHealth", "toggle", function() return Settings.ESP_ShowHealth end },
-	{ "ESP_ShowDistance", "toggle", function() return Settings.ESP_ShowDistance end },
-	{ "ESP_ShowPVP", "toggle", function() return Settings.ESP_ShowPVP end },
-	{ "ESP_FontSize", "value", function() return Settings.ESP_FontSize end },
-	{ "ServerRegion", "dropdown", function() return Settings.ServerRegion end },
-	{ "HopPlayerRange", "dropdown", function() return Settings.HopPlayerRange end },
-	{ "HopBountyRange", "dropdown", function() return Settings.HopBountyRange end },
-	{ "LockTimeBounty", "value", function() return Settings.LockTime end },
-	{ "MaxStaySeconds", "value", function() return Settings.MaxStaySeconds end },
-	{ "AutoLoadConfig", "toggle", function() return Settings.AutoLoadConfig end },
-	{ "AutoSaveConfig", "toggle", function() return Settings.AutoSaveConfig end }
-}
-
-for weaponTip, prefix in pairs({ Melee = "Melee", Sword = "Sword", ["Blox Fruit"] = "Fruit", Gun = "Gun" }) do
-	local keys = WeaponSkillKeys[weaponTip]
-	for _, key in ipairs(keys) do
-		local id = prefix .. "Hold" .. key
-		table.insert(SYNC_ITEMS, { id, "value", function()
-			local holds = Settings.Hold[weaponTip]
-			return holds and holds[key] or DEFAULT_SKILL_HOLD
-		end })
-	end
-end
-
-local function SetWidgetValue(widget, kind, value)
-	local preferSelect = (kind == "dropdown" or kind == "multi")
-	local order = preferSelect and { "Select", "Set" } or { "Set", "Select" }
-	for _, name in ipairs(order) do
-		local fn = widget[name]
-		if type(fn) == "function" then
-			if select(1, pcall(fn, widget, value)) then return true end
-		end
-	end
-	return false
-end
-
-local function SyncUITo()
-	for _, item in ipairs(SYNC_ITEMS) do
-		local id, kind, getter = item[1], item[2], item[3]
-		local widget = UI[id]
-		if widget then
-			local value = getter()
-			if kind == "toggle" then
-				value = value == true
-			elseif type(value) == "table" then
-				local list = {}
-				for key, on in pairs(value) do
-					if on then list[#list + 1] = key end
-				end
-				value = list
-			end
-			SetWidgetValue(widget, kind, value)
-		end
-	end
-end
-
-local LastSaveError = nil
-local LastSaveOk = false
-
-function SaveConfig(silent)
-	if type(writefile) ~= "function" then
-		LastSaveError = "Executor does not support writefile"
-		LastSaveOk = false
-		return false
-	end
-	EnsureConfigFolder()
-	for _, key in ipairs({ "BountyBase", "AutoBountyBountyBase", "AutoBountyEarned", "AutoBountyRunTime" }) do
-		Settings[key] = nil
-	end
-	local ok, encoded = pcall(function() return HttpService:JSONEncode(Settings) end)
-	if not ok then
-		LastSaveError = "Serialize failed: " .. tostring(encoded)
-		LastSaveOk = false
-		return false
-	end
-
-	local ok2, err = pcall(writefile, CONFIG_FILE, encoded)
-	if not ok2 then
-		local ok3, err3 = pcall(writefile, CONFIG_FALLBACK_FILE, encoded)
-		if ok3 then
-			CONFIG_FILE = CONFIG_FALLBACK_FILE
-			ok2, err = true, nil
-		else
-			err = tostring(err) .. " / fallback failed too: " .. tostring(err3)
-		end
-	end
-
-	if ok2 then
-		LastSaveError = nil
-		LastSaveOk = true
-	else
-		LastSaveError = tostring(err)
-		LastSaveOk = false
-	end
-
-	return ok2 == true
-end
-
-local function LoadConfig(silent)
-	if type(isfile) ~= "function" or type(readfile) ~= "function" then
-		return false
-	end
-	local source = CONFIG_FILE
-	if not isfile(CONFIG_FILE) then
-		if type(isfile) == "function" and isfile(CONFIG_FALLBACK_FILE) then
-			source = CONFIG_FALLBACK_FILE
-		elseif isfile(LEGACY_CONFIG_FILE) then
-			source = LEGACY_CONFIG_FILE
-		else
-			return false
-		end
-	end
-	local ok, raw = pcall(readfile, source)
-	if not ok or type(raw) ~= "string" or raw == "" then
-		return false
-	end
-	local ok2, data = pcall(function() return HttpService:JSONDecode(raw) end)
-	if not ok2 or type(data) ~= "table" then
-		return false
-	end
-
-	ApplyConfigTable(data)
-
-	ApplyPlayerRange(Settings.HopPlayerRange)
-	ApplyBountyRange(Settings.HopBountyRange)
-
-	local loadedVersion = tonumber(data.ConfigVersion) or 1
-	if loadedVersion < 2 then
-		for _, holds in pairs(Settings.Hold) do
-			for key in pairs(holds) do
-				holds[key] = DEFAULT_SKILL_HOLD
-			end
-		end
-		Settings.ConfigVersion = 2
-	end
-	ConfigLoading = true
-	SyncUITo()
-	ConfigLoading = false
-	if source ~= CONFIG_FILE then
-		SaveConfig(true)
-	end
-	return true
-end
-
-UI["WaterWalk"] = Tabs.Settings:Toggle({
-	Title = "Water Walk / Water Protection",
-	Desc = "Thickens the water plane and protects chase/Soru destinations",
-	Value = Settings.WaterWalk,
-	Callback = function(value)
-		Settings.WaterWalk = value == true
-		RJR:ApplyWaterWalk(Settings.WaterWalk)
-	end
-})
-
-UI["FPSBoost"] = Tabs.Settings:Toggle({
-	Title = "FPS Boost",
-	Desc = "Simplifies map and effects with frame-batched processing",
-	Value = Settings.FPSBoost,
-	Callback = function(value)
-		Settings.FPSBoost = value == true
-		Stay.Performance:SetEnabled(Settings.FPSBoost)
-	end
-})
-Stay.Performance:SetEnabled(Settings.FPSBoost)
-
-AddSeparator(Tabs.Settings, "Config Save")
-
-UI["AutoSaveConfig"] = Tabs.Settings:Toggle({
-	Title = "Auto Save On Change",
-	Desc = "",
-	Value = Settings.AutoSaveConfig,
-	Callback = function(v)
-		Settings.AutoSaveConfig = v
-	end
-})
-
-UI["AutoLoadConfig"] = Tabs.Settings:Toggle({
-	Title = "Auto Load On Start",
-	Desc = "",
-	Value = Settings.AutoLoadConfig,
-	Callback = function(v)
-		Settings.AutoLoadConfig = v
-	end
-})
-
-Tabs.Settings:Button({
-	Title = "Save Config",
-	Callback = function() SaveConfig(false) end
-})
-
-local ConfigExport = {}
-
-do
-	local KEYWORDS = {
-		["and"] = true, ["break"] = true, ["do"] = true, ["else"] = true, ["elseif"] = true,
-		["end"] = true, ["false"] = true, ["for"] = true, ["function"] = true, ["if"] = true,
-		["in"] = true, ["local"] = true, ["nil"] = true, ["not"] = true, ["or"] = true,
-		["repeat"] = true, ["return"] = true, ["then"] = true, ["true"] = true,
-		["until"] = true, ["while"] = true
-	}
-
-	local function IsIdentifierKey(key)
-		return type(key) == "string"
-			and key:match("^[%a_][%w_]*$") ~= nil
-			and not KEYWORDS[key]
-	end
-
-	local function Quote(text)
-		local escaped = text:gsub("\\", "\\\\"):gsub("\"", "\\\"")
-		escaped = escaped:gsub("%c", function(c)
-			if c == "\n" then return "\\n" end
-			if c == "\r" then return "\\r" end
-			if c == "\t" then return "\\t" end
-			return string.format("\\%d", string.byte(c))
-		end)
-		return "\"" .. escaped .. "\""
-	end
-
-	local function KeyToLua(key)
-		if IsIdentifierKey(key) then return key end
-		if type(key) == "number" and key == math.floor(key) then
-			return "[" .. string.format("%d", key) .. "]"
-		end
-		return "[" .. Quote(tostring(key)) .. "]"
-	end
-
-	local ToLua
-
-	ToLua = function(value, indent)
-		local kind = type(value)
-		if kind == "number" then
-			if value ~= value or value == math.huge or value == -math.huge then return "0" end
-			if value == math.floor(value) and math.abs(value) < 1e15 then
-				return string.format("%d", value)
-			end
-			return string.format("%.14g", value)
-		elseif kind == "boolean" then
-			return value and "true" or "false"
-		elseif kind == "string" then
-			return Quote(value)
-		elseif kind == "table" then
-			local pad = string.rep("    ", indent)
-			local inner = string.rep("    ", indent + 1)
-			local parts = {}
-			local arrayLen = #value
-			for i = 1, arrayLen do
-				parts[#parts + 1] = inner .. ToLua(value[i], indent + 1)
-			end
-			local keys = {}
-			for key in pairs(value) do
-				local isArrayIndex = type(key) == "number" and key >= 1 and key <= arrayLen
-					and key == math.floor(key)
-				if not isArrayIndex then
-					keys[#keys + 1] = key
-				end
-			end
-			table.sort(keys, function(a, b) return tostring(a) < tostring(b) end)
-			for _, key in ipairs(keys) do
-				parts[#parts + 1] = inner .. KeyToLua(key) .. " = " .. ToLua(value[key], indent + 1)
-			end
-			if #parts == 0 then return "{}" end
-			return "{\n" .. table.concat(parts, ",\n") .. ",\n" .. pad .. "}"
-		end
-		return "nil"
-	end
-
-	function ConfigExport.Text(data)
-		local clean = {}
-		for key, value in pairs(data or {}) do
-			if not IsSkippedConfigKey(key) then
-				clean[key] = value
-			end
-		end
-		return "getgenv().Config = " .. ToLua(clean, 0)
-	end
-end
-
-local function CopyToClipboard(text)
-	if type(text) ~= "string" then return false end
-	local writers = {
-		setclipboard,
-		toclipboard,
-		writeclipboard,
-		type(syn) == "table" and syn.write_clipboard or nil
-	}
-	for _, writer in ipairs(writers) do
-		if type(writer) == "function" then
-			if select(1, pcall(writer, text)) then return true end
-		end
-	end
-	return false
-end
-
-local DISCORD_INVITE_URL = "https://discord.gg/rjrhub"
-local DiscordCard = Tabs.Discord:Paragraph({
-	Title = "RJR Hub",
-	Desc = "Join our Discord server\n" .. DISCORD_INVITE_URL,
-	Thumbnail = "",
-	ThumbnailSize = 120,
-	Buttons = {{
-		Title = "Copy Discord Invite Link",
+	UI["WaterWalk"] = Tabs.Settings:Toggle({ Title = "Water Walk / Water Protection", Desc = "Thickens the water plane and protects chase/Soru destinations", Value = Settings.WaterWalk, Callback = function(v) Settings.WaterWalk = (v == true); RJR:ApplyWaterWalk(Settings.WaterWalk) end })
+	UI["FPSBoost"] = Tabs.Settings:Toggle({ Title = "FPS Boost", Desc = "Simplifies map and effects with frame-batched processing", Value = Settings.FPSBoost, Callback = function(v) Settings.FPSBoost = (v == true); Stay.Performance:SetEnabled(Settings.FPSBoost) end })
+	Stay.Performance:SetEnabled(Settings.FPSBoost)
+	Tabs.Settings:Section({ Title = "Config Save" })
+	UI["AutoSaveConfig"] = Tabs.Settings:Toggle({ Title = "Auto Save On Change", Desc = "", Value = Settings.AutoSaveConfig, Callback = function(v) Settings.AutoSaveConfig = v end })
+	UI["AutoLoadConfig"] = Tabs.Settings:Toggle({ Title = "Auto Load On Start", Desc = "", Value = Settings.AutoLoadConfig, Callback = function(v) Settings.AutoLoadConfig = v end })
+	Tabs.Settings:Button({ Title = "Save Config", Callback = function() ConfigState.SaveFn() end })
+	Tabs.Settings:Button({
+		Title = "Export Config to Clipboard", Desc = "Copies getgenv().Config = {...}; paste it before the loader line to import", AutoSave = false,
 		Callback = function()
-			CopyToClipboard(DISCORD_INVITE_URL)
-			WindUI:Notify({ Type = "Success", Title = "RJR Hub", Content = "Discord link copied", Duration = 3 })
-		end
-	}}
-})
-
-do
-	local thumb = DiscordCard and DiscordCard.UIElements.Thumbnail
-	if thumb then
-		thumb.BackgroundColor3 = Color3.fromRGB(8, 9, 12)
-		thumb.BackgroundTransparency = 0
-	end
-	local function MountBanner()
-		if thumb and thumb.Parent and RJRBanner then pcall(RJRBanner.Mount, thumb) end
-	end
-	if RJRBanner then
-		MountBanner()
-	else
-		task.spawn(function()
-			local ok, mod = pcall(function()
-				return loadstring(game:HttpGet("https://rjr-loader.top/script/icon"))()
-			end)
-			if ok and type(mod) == "table" and type(mod.Mount) == "function" then
-				RJRBanner = mod
-				MountBanner()
+			local clean = {}; for k, v in pairs(Settings) do if not ConfigState:IsSkipped(k) then clean[k] = v end end
+			local text = "getgenv().Config = " .. HttpService:JSONEncode(clean)
+			for _, fn in ipairs({ setclipboard, toclipboard, writeclipboard, type(syn) == "table" and syn.write_clipboard or nil }) do
+				if type(fn) == "function" and select(1, pcall(fn, text)) then break end
 			end
+		end
+	})
+	Tabs.Settings:Button({ Title = "Load Config", Callback = function() loadCfg() end })
+	Tabs.Settings:Button({ Title = "Delete Config", AutoSave = false, Callback = function() if type(delfile) == "function" and type(isfile) == "function" and isfile(cfgFile) then pcall(delfile, cfgFile) end end })
+
+	local dc = Tabs.Discord:Paragraph({
+		Title = "RJR Hub", Desc = "Join our Discord server\nhttps://discord.gg/rjrhub", Thumbnail = "", ThumbnailSize = 120,
+		Buttons = {{ Title = "Copy Discord Invite Link", Callback = function()
+			for _, fn in ipairs({ setclipboard, toclipboard, writeclipboard, type(syn) == "table" and syn.write_clipboard or nil }) do
+				if type(fn) == "function" and select(1, pcall(fn, "https://discord.gg/rjrhub")) then break end
+			end
+			WindUI:Notify({ Type = "Success", Title = "RJR Hub", Content = "Discord link copied", Duration = 3 })
+		end }}
+	})
+	do
+		local thumb = dc and dc.UIElements.Thumbnail
+		if thumb then thumb.BackgroundColor3 = Color3.fromRGB(8, 9, 12); thumb.BackgroundTransparency = 0 end
+		task.spawn(function()
+			local ok, mod = pcall(function() return loadstring(game:HttpGet("https://rjr-loader.top/script/icon"))() end)
+			if ok and type(mod) == "table" and type(mod.Mount) == "function" and thumb and thumb.Parent then pcall(mod.Mount, thumb) end
 		end)
 	end
-end
 
-Tabs.Settings:Button({
-	Title = "Export Config to Clipboard",
-	Desc = "Copies getgenv().Config = {...}; paste it before the loader line to import",
-	AutoSave = false,
-	Callback = function()
-		CopyToClipboard(ConfigExport.Text(Settings))
-	end
-})
-
-Tabs.Settings:Button({
-	Title = "Load Config",
-	Callback = function() LoadConfig(false) end
-})
-
-Tabs.Settings:Button({
-	Title = "Delete Config",
-	AutoSave = false,
-	Callback = function()
-		if type(delfile) == "function" and type(isfile) == "function" and isfile(CONFIG_FILE) then
-			pcall(delfile, CONFIG_FILE)
-		end
-	end
-})
-
-local LastSavedSnapshot = nil
-task.spawn(function()
-	while true do
-		task.wait(1)
-		if Settings.AutoSaveConfig and type(writefile) == "function" and not ConfigLoading then
-			local ok, snapshot = pcall(function() return HttpService:JSONEncode(Settings) end)
-			if ok and snapshot then
-				if snapshot ~= LastSavedSnapshot then
-					SaveConfig(true)
-					LastSavedSnapshot = snapshot
-				end
-			end
-		end
-	end
-end)
-
-Window:SelectTab(Tabs.Bounty.Index)
-
-if Settings.AutoLoadConfig then
 	task.spawn(function()
-		task.wait(0.5)
-		LoadConfig(true)
-		if InjectedConfig then
-			ConfigLoading = true
-			ApplyConfigTable(InjectedConfig)
-			SyncUITo()
-			ConfigLoading = false
-			if Settings.AutoSaveConfig then
-				SaveConfig(true)
+		while true do
+			task.wait(1)
+			if Settings.AutoSaveConfig and type(writefile) == "function" and not ConfigState.Loading then
+				local ok, snap = pcall(function() return HttpService:JSONEncode(Settings) end)
+				if ok and snap and snap ~= ConfigState.LastSnapshot then ConfigState.SaveFn(); ConfigState.LastSnapshot = snap end
 			end
 		end
-		ConfigLoading = false
-		TeamConfigReady = true
-		local ok, snapshot = pcall(function() return HttpService:JSONEncode(Settings) end)
-		if ok then LastSavedSnapshot = snapshot end
 	end)
-else
-	ConfigLoading = false
-	if InjectedConfig then
-		ApplyConfigTable(InjectedConfig)
-		SyncUITo()
-	end
-	TeamConfigReady = true
-	if Settings.AutoSaveConfig then
-		SaveConfig(true)
-		local ok, snapshot = pcall(function() return HttpService:JSONEncode(Settings) end)
-		if ok then LastSavedSnapshot = snapshot end
-	end
+
+	Window:SelectTab(Tabs.Bounty.Index)
+	task.spawn(function()
+		if Settings.AutoLoadConfig then task.wait(0.5); loadCfg() end
+		if ConfigState.Injected then ConfigState.Loading = true; ConfigState:Apply(ConfigState.Injected); syncUI(); ConfigState.Loading = false; if Settings.AutoSaveConfig then ConfigState.SaveFn() end end
+		ConfigState.Loading, ConfigState.TeamReady = false, true
+		local ok, snap = pcall(function() return HttpService:JSONEncode(Settings) end)
+		if ok then ConfigState.LastSnapshot = snap end
+		if Settings.AutoSaveConfig and not Settings.AutoLoadConfig then ConfigState.SaveFn() end
+	end)
 end
 
 if getgenv then getgenv().AutoBountyMainReady = true end
